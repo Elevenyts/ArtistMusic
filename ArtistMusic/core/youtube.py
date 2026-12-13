@@ -975,30 +975,45 @@ class YouTube:
         if cached_path:
             return cached_path
 
-        # ⚡ SnehCache: cached song is streamed from B2 without downloading
+        # ⚡ SnehCache aur API dono ek saath: jo pehle gaana de, wahi play hota hai, dusra cancel
         local = [f"downloads/{video_id}.mp4"] + ([] if video else [f"downloads/{video_id}.m4a"])
+        cache_task = api_task = None
         if not any(os.path.exists(p) for p in local):
-            stream_url = await sneh.lookup(video_id, video)
-            if stream_url:
-                return stream_url
-
-        # Normal video/audio download - API FIRST, then cookies
-        result = None
-        
-        # Try API first (Primary)
+            cache_task = asyncio.create_task(sneh.lookup(video_id, video))
         if self.enable_api and self.api_url and self.artistbots_key:
             logger.info(f"🎯 [PRIORITY 1] Trying API download for {video_id}")
-            result = await self.download_via_api(self.base + video_id, video=video)
-            
-            if result:
-                logger.info(f"✅ [SUCCESS] Downloaded via API: {video_id}")
-                asyncio.create_task(self.cache_to_logger(video_id, result, video=video))
-                # .mp4 video file hai (chahe /play se aayi ho), SnehCache me video me hi jayegi
-                sneh.store(video_id, result, video or result.endswith(".mp4"))
-                return result
-            else:
-                logger.warning(f"⚠️ [API FAILED] {video_id}, trying cookies fallback...")
-        
+            api_task = asyncio.create_task(self.download_via_api(self.base + video_id, video=video))
+
+        result = None
+        pending = {t for t in (cache_task, api_task) if t}
+        try:
+            while pending:
+                done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                if cache_task in done and cache_task.result():
+                    return cache_task.result()
+                if api_task in done:
+                    result = api_task.result()
+                    if result:
+                        break
+                    logger.warning(f"⚠️ [API FAILED] {video_id}")
+        finally:
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+            if api_task in pending:   # remove the half-downloaded file of the cancelled request
+                try:
+                    os.remove(f"downloads/{video_id}.mp4.{'v' if video else 'a'}.part")
+                except OSError:
+                    pass
+
+        if result:
+            logger.info(f"✅ [SUCCESS] Downloaded via API: {video_id}")
+            asyncio.create_task(self.cache_to_logger(video_id, result, video=video))
+            # .mp4 video file hai (chahe /play se aayi ho), SnehCache me video me hi jayegi
+            sneh.store(video_id, result, video or result.endswith(".mp4"))
+            return result
+
         # Try cookies as fallback (Secondary)
         if self.enable_cookies_fallback:
             logger.info(f"🍪 [PRIORITY 2] Trying cookies download for {video_id}")
