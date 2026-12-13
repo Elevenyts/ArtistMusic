@@ -32,6 +32,7 @@ from pyrogram import enums, types
 from py_yt import Playlist, VideosSearch
 from ArtistMusic import config, logger, app, db
 from ArtistMusic.helpers import Track, utils
+from ArtistMusic.core import sneh
 
 
 class YouTube:
@@ -112,6 +113,8 @@ class YouTube:
         removed = []
         if not self.is_yt_id(video_id):
             return removed
+        if force:
+            sneh.mark_bad(video_id, video)
         for path in glob.glob(f"downloads/{glob.escape(video_id)}.*"):
             if os.path.isdir(path) or Path(path).suffix.lower() not in self._MEDIA_EXTS:
                 continue
@@ -824,6 +827,8 @@ class YouTube:
         # Logger cache is OFF by default (toggle with /loggercache on)
         if not config.LOGGER_ID or not db.is_logger_cache():
             return
+        if str(file_path).startswith("http"):   # SnehCache stream, nothing on disk
+            return
 
         # .mp4 file video hi hai (chahe /play se aayi ho), usko video cache me rakho
         video = video or file_path.endswith(".mp4")
@@ -970,6 +975,13 @@ class YouTube:
         if cached_path:
             return cached_path
 
+        # ⚡ SnehCache: cached song is streamed from B2 without downloading
+        local = [f"downloads/{video_id}.mp4"] + ([] if video else [f"downloads/{video_id}.m4a"])
+        if not any(os.path.exists(p) for p in local):
+            stream_url = await sneh.lookup(video_id, video)
+            if stream_url:
+                return stream_url
+
         # Normal video/audio download - API FIRST, then cookies
         result = None
         
@@ -981,6 +993,8 @@ class YouTube:
             if result:
                 logger.info(f"✅ [SUCCESS] Downloaded via API: {video_id}")
                 asyncio.create_task(self.cache_to_logger(video_id, result, video=video))
+                # .mp4 video file hai (chahe /play se aayi ho), SnehCache me video me hi jayegi
+                sneh.store(video_id, result, video or result.endswith(".mp4"))
                 return result
             else:
                 logger.warning(f"⚠️ [API FAILED] {video_id}, trying cookies fallback...")
@@ -993,6 +1007,8 @@ class YouTube:
             if result:
                 logger.info(f"✅ [SUCCESS] Downloaded via cookies: {video_id}")
                 asyncio.create_task(self.cache_to_logger(video_id, result, video=video))
+                # .mp4 video file hai (chahe /play se aayi ho), SnehCache me video me hi jayegi
+                sneh.store(video_id, result, video or result.endswith(".mp4"))
                 return result
             else:
                 logger.error(f"❌ [COOKIES FAILED] Could not download {video_id}")

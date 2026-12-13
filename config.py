@@ -145,6 +145,10 @@ class Config:
         self.API_TIMEOUT: int = int(getenv("API_TIMEOUT", "60"))
         self.API_STREAM_TIMEOUT: int = int(getenv("API_STREAM_TIMEOUT", "300"))
 
+        # SnehCache (B2 song cache Worker)
+        self.SNEH_BACKEND_URL: str = getenv("SNEH_BACKEND_URL", "").strip().rstrip("/")
+        self.SNEH_BACKEND_KEY: str = getenv("SNEH_BACKEND_KEY", "").strip()
+
         # YouTube Cookies
         self.COOKIES_URL: List[str] = self._parse_cookies()
 
