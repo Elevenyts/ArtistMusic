@@ -17,9 +17,14 @@ import random
 from os import getenv
 from typing import List
 from urllib.parse import urlparse
+from pathlib import Path
 from dotenv import load_dotenv
 
-load_dotenv()
+# Read both ".env" and "Artist.env" (project folder, works from any cwd).
+# ".env" is loaded first so it wins; "Artist.env" fills whatever is missing.
+_BASE_DIR = Path(__file__).resolve().parent
+for _name in (".env", "Artist.env"):
+    load_dotenv(_BASE_DIR / _name, override=False)
 
 # ----------------------------------------------------------
 # Media link support for START_IMG / PING_IMG / ADD_IMG / RADIO_IMG / DEFAULT_THUMB
