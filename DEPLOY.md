@@ -9,12 +9,12 @@ Sab platforms Docker use karte hain (ffmpeg install ho jata hai → music + anim
 | `STRING_SESSION` | ✅ | Assistant account ka Pyrogram v2 session |
 | `MONGO_DB_URI` | ✅ | MongoDB connection string |
 | `OWNER_ID` | ✅ | Aapki Telegram ID (main owner) |
-| `LOGGER_ID` | ✅ | Logger group ID (`-100…`). **Song cache bhi isi se chalta hai** |
+| `LOGGER_ID` | ✅ | Logger group ID (`-100…`). |
 | `ARTISTBOTS_KEY` | ✅ | ArtistBots API key. Log in at https://artistbotsapi.bond to get it |
 | `API_ID`, `API_HASH` | ✅ | my.telegram.org se |
-| `ARTISTBOTS_API_URL` | ❌ | Default `https://api.artistbotsapi.bond` |
+| `ARTISTBOTS_API_URL` | ❌ | Default `https://api.snehbots.bond` |
 
-Bot ko Logger group me add karke admin banao (cache ke liye file bhejne ki permission chahiye).
+Bot ko Logger group me add karke admin banao.
 
 ## Render
 1. Repo GitHub par push karo.

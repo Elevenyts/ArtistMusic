@@ -21,7 +21,6 @@ flowchart LR
     B --> P[Plugins<br/>plugins/ + Artistbots/]
     P --> Q[Queue<br/>helpers/_queue.py]
     P --> Y[YouTube handler<br/>core/youtube.py]
-    Y -->|1. cache| L[(Logger group<br/>song cache)]
     Y -->|2. stream / download| A[ArtistBots API]
     Y -->|3. fallback| C[yt-dlp + cookies]
     P --> T[TgCall<br/>core/calls.py]
@@ -38,7 +37,7 @@ flowchart LR
 | **py-tgcalls** | Streams media into the voice chat (uses FFmpeg) |
 | **ArtistBots API** | Resolves a YouTube ID to a stream URL / file |
 | **MongoDB** | Persistent settings and caches |
-| **Logger group** (`LOGGER_ID`) | Receives logs and stores uploaded songs as a file cache |
+| **Logger group** (`LOGGER_ID`) | Receives logs |
 
 ---
 
@@ -85,7 +84,7 @@ Async PyMongo client (database name `ArtistMusic`). Most reads are served from *
 | `assistant` | Which assistant serves which chat |
 | `lang`, `userlang` | Chat language and personal language |
 | `play`, `forcemode` | Admin-only play mode / force mode per chat |
-| `song_cache`, `cache` | Song → logger-group file reference; misc cache |
+| `cache` | Misc cache |
 
 Global flags (maintenance, logger on/off, video-play on/off, blacklist) are also kept here.
 
@@ -139,12 +138,10 @@ sequenceDiagram
 ### Source priority (`YouTube.get_play_source`)
 
 1. **Local cache** — file already in `downloads/`.
-2. **Logger-group cache** — `song_cache` collection points to a file the bot uploaded earlier; it is fetched from Telegram instead of re-downloading.
 3. **ArtistBots API `/download`** — full download first, then play.
 4. **yt-dlp + cookies fallback** (when `ENABLE_COOKIES_FALLBACK=True` and `COOKIE_URL` is set).
 5. Live streams skip the cache and go straight to the live path.
 
-After a fresh download the file is uploaded to the logger group in the background so the next request is a cache hit.
 
 **Protections:** identical simultaneous downloads share one task (`_inflight` dedupe); at most 5 downloads run at once (semaphore); corrupted or empty files are detected and purged before use; search results are cached for 10 minutes.
 
@@ -225,7 +222,7 @@ flowchart LR
 - `__main__.py` raises the Linux open-file limit (up to 65536) because every stream and FFmpeg probe uses file descriptors.
 - Pyrogram `max_concurrent_transmissions=7`; MongoDB pool 5–20 connections.
 - In-memory caches for admins, auth, language and chats keep database reads off the hot path.
-- Preloading, stream-first playback and the logger-group cache all exist to cut the time between `/play` and sound.
+- Preloading, and stream-first playback exist to cut the time between `/play` and sound.
 
 ---
 

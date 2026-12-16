@@ -22,7 +22,7 @@ import yt_dlp
 import random
 import uuid
 import asyncio
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urljoin
 import aiohttp
 from dataclasses import replace
 from pathlib import Path
@@ -32,7 +32,7 @@ from pyrogram import enums, types
 from py_yt import Playlist, VideosSearch
 from ArtistMusic import config, logger, app, db
 from ArtistMusic.helpers import Track, utils
-from ArtistMusic.core import sneh
+from ArtistMusic.core import tgstream
 
 
 class YouTube:
@@ -53,8 +53,6 @@ class YouTube:
 
         # Same (video_id, video) ke parallel downloads ko ek hi task se serve karne ke liye
         self._inflight: dict[tuple[str, bool], asyncio.Future] = {}
-        # logger-group uploads currently running (prevents duplicate uploads)
-        self._uploading: set[tuple[str, bool]] = set()
 
         # Regular expression to match YouTube URLs
         self.regex = re.compile(
@@ -107,14 +105,11 @@ class YouTube:
         """Delete this video's broken file(s) so they get downloaded again.
 
         force=False -> remove only files that sniff as non-media (valid cached songs stay untouched).
-        force=True  -> player (ffmpeg) rejected the file, so remove it, and drop the logger-group
-                       cache entry too (it may hold the same broken copy).
+        force=True  -> player (ffmpeg) rejected the file, so remove it.
         """
         removed = []
         if not self.is_yt_id(video_id):
             return removed
-        if force:
-            sneh.mark_bad(video_id, video)
         for path in glob.glob(f"downloads/{glob.escape(video_id)}.*"):
             if os.path.isdir(path) or Path(path).suffix.lower() not in self._MEDIA_EXTS:
                 continue
@@ -126,12 +121,7 @@ class YouTube:
                 except OSError as e:
                     logger.warning(f"Could not remove {path}: {e}")
         if force:
-            try:
-                await db.delete_song_cache(video_id, video=video)
-                if not video:
-                    await db.delete_song_cache(video_id, video=True)
-            except Exception as e:
-                logger.debug(f"Could not clear logger cache entry for {video_id}: {e}")
+            tgstream.drop(video_id)
         return removed
 
     def _locate_download_file(self, video_id: str, video: bool = False) -> Optional[str]:
@@ -248,7 +238,7 @@ class YouTube:
         The song is always fully downloaded first (ArtistBots API `/download`,
         then the cookies fallback) and only then handed to the voice chat:
 
-        1. already cached (disk / logger group)   -> local file path
+        1. already downloaded (disk)                -> local file path
         2. API /download (full download)          -> local file path
         3. cookies fallback (yt-dlp)              -> local file path
         """
@@ -256,9 +246,9 @@ class YouTube:
         video_id = track.id
         if getattr(track, "is_live", False):
             return await self.download(video_id, is_live=True, video=video)
-        return await self.download(video_id, video=video)
+        return await self.download(video_id, video=video, stream=config.TG_DIRECT_PLAY)
 
-    async def download_via_api(self, link: str, video: bool = False) -> Optional[str]:
+    async def download_via_api(self, link: str, video: bool = False, stream: bool = False) -> Optional[str]:
         """
         Download audio/video using ArtistBots API (Primary Method).
         
@@ -327,88 +317,56 @@ class YouTube:
                 logger.warning("No ArtistBots API key configured!")
                 return None
             
+            api_endpoint = f"{self.api_url.rstrip('/')}/download"
+            # /play aur /vplay saath chalein toh dono ki temp file alag rahe
+            tmp_path = f"{file_path}.{'v' if video else 'a'}.part"
+
             async with aiohttp.ClientSession() as session:
-                api_endpoint = f"{self.api_url.rstrip('/')}/download"
-                logger.debug(f"Calling API: {api_endpoint}")
-                
+                data = None
                 async with session.get(
                     api_endpoint,
                     params=params,
                     timeout=aiohttp.ClientTimeout(total=self.api_stream_timeout),
                 ) as response:
-                    logger.debug(f"API response status: {response.status}")
-                    
                     if response.status != 200:
-                        try:
-                            error_text = await response.text()
-                            logger.error(f"API returned status {response.status}: {error_text[:200]}")
-                        except:
-                            logger.error(f"API returned status {response.status}")
-                        return None
-                    
-                    # Handle direct binary download
-                    logger.info(f"📥 Downloading {download_type} via API for {video_id}...")
-                    
-                    # Get total file size if available
-                    content_length = response.headers.get('content-length')
-                    if content_length:
-                        file_size_mb = int(content_length) / (1024 * 1024)
-                        logger.info(f"📦 File size: {file_size_mb:.2f} MB")
-                    
-                    # Download file with progress
-                    downloaded = 0
-                    last_log = 0
-                    # Content-Type guard: API sometimes sends JSON/HTML error with status 200
-                    ctype = (response.headers.get("content-type") or "").lower()
-                    if any(t in ctype for t in ("json", "html", "text/")):
-                        try:
-                            body = (await response.text())[:200]
-                        except Exception:
-                            body = ""
-                        logger.error(f"❌ API returned non-media content ({ctype}) for {video_id}: {body}")
+                        error_text = await response.text()
+                        logger.error(f"API returned status {response.status}: {error_text[:200]}")
                         return None
 
-                    # Download to a temp file; only moved to final path after validation
-                    # /play aur /vplay saath chalein toh dono ki temp file alag rahe
-                    tmp_path = f"{file_path}.{'v' if video else 'a'}.part"
-                    with open(tmp_path, "wb") as f:
-                        async for chunk in response.content.iter_chunked(65536):  # 64KB chunks
-                            f.write(chunk)
-                            downloaded += len(chunk)
-                            
-                            # Log progress every 5MB
-                            if downloaded - last_log >= 5 * 1024 * 1024:
-                                progress_mb = downloaded / (1024 * 1024)
-                                if content_length:
-                                    total_mb = int(content_length) / (1024 * 1024)
-                                    percent = (downloaded / int(content_length)) * 100
-                                    logger.info(f"📊 Progress: {progress_mb:.1f}/{total_mb:.1f} MB ({percent:.1f}%)")
-                                else:
-                                    logger.info(f"📊 Downloaded: {progress_mb:.1f} MB")
-                                last_log = downloaded
-                    
-                    # Verify file was created and has content
-                    if os.path.exists(tmp_path) and os.path.getsize(tmp_path) > 0:
-                        # Sniff first bytes: reject JSON / HTML / text error bodies
-                        with open(tmp_path, "rb") as _f:
-                            head = _f.read(512).lstrip()
-                        if head[:1] in (b"{", b"[", b"<") or head[:5].lower() in (b"error", b"<!doc"):
-                            logger.error(f"❌ API sent non-media data for {video_id}: {head[:120]!r}")
-                            os.remove(tmp_path)
-                            return None
-                        # Never overwrite an existing cached file
-                        if os.path.exists(file_path):
-                            os.remove(tmp_path)
-                            return file_path
-                        os.replace(tmp_path, file_path)
-                        file_size_mb = os.path.getsize(file_path) / (1024 * 1024)
-                        logger.info(f"✅ [API SUCCESS] Downloaded: {file_path} ({file_size_mb:.2f} MB)")
-                        return file_path
+                    ctype = (response.headers.get("content-type") or "").lower()
+                    if "json" in ctype:
+                        data = await response.json(content_type=None)
                     else:
-                        logger.error(f"❌ API download failed: file is empty or not created")
-                        if os.path.exists(tmp_path):
-                            os.remove(tmp_path)
-                        return None
+                        # API ne seedha file bhej di
+                        return await self._save_api_response(response, video_id, file_path, tmp_path)
+
+                if not isinstance(data, dict) or data.get("status") != "ok":
+                    msg = data.get("message") if isinstance(data, dict) else data
+                    logger.error(f"❌ API error for {video_id}: {str(msg)[:200]}")
+                    return None
+
+                link_url = data.get("download_url")
+                if isinstance(link_url, str) and link_url:
+                    tg_link = re.fullmatch(
+                        r"https?://(?:t|telegram)\.me/(?:c/(\d+)|([A-Za-z]\w{3,}))/(?:\d+/)?(\d+)/?(?:\?.*)?",
+                        link_url,
+                    )
+                    if tg_link:
+                        logger.info(f"⚡ API cache hit for {video_id}: {link_url}")
+                        path = await self._download_telegram_link(tg_link, video_id, video, tmp_path, stream)
+                    else:
+                        path = await self._download_api_url(
+                            session, urljoin(api_endpoint, link_url), None, video_id, file_path, tmp_path
+                        )
+                    if path:
+                        return path
+                else:
+                    logger.warning(f"API JSON has no download_url for {video_id}")
+
+                logger.warning(f"↩️ download_url failed for {video_id}, retrying with format=file")
+                return await self._download_api_url(
+                    session, api_endpoint, {**params, "format": "file"}, video_id, file_path, tmp_path
+                )
 
         except asyncio.TimeoutError:
             logger.error(f"⏰ API timeout for {video_id} after {self.api_stream_timeout} seconds")
@@ -419,6 +377,166 @@ class YouTube:
         except Exception as e:
             logger.error(f"❌ API download failed for {video_id}: {type(e).__name__}: {e}")
             return None
+
+    async def _download_api_url(
+        self, session, url: str, params: Optional[dict], video_id: str, file_path: str, tmp_path: str
+    ) -> Optional[str]:
+        """Download a file URL (signed download_url, or /download?format=file)."""
+        try:
+            async with session.get(
+                url, params=params, timeout=aiohttp.ClientTimeout(total=self.api_stream_timeout)
+            ) as response:
+                if response.status != 200:
+                    logger.error(f"File download returned status {response.status} for {video_id}")
+                    return None
+                return await self._save_api_response(response, video_id, file_path, tmp_path)
+        except (asyncio.TimeoutError, aiohttp.ClientError, OSError) as e:
+            logger.error(f"🌐 File download failed for {video_id}: {type(e).__name__}")
+            return None
+
+    async def _save_api_response(self, response, video_id: str, file_path: str, tmp_path: str) -> Optional[str]:
+        """Stream a media response to disk; moved to the final path only after validation."""
+        ctype = (response.headers.get("content-type") or "").lower()
+        if any(t in ctype for t in ("json", "html", "text/")):
+            logger.error(f"❌ API returned non-media content ({ctype}) for {video_id}")
+            return None
+        try:
+            with open(tmp_path, "wb") as f:
+                async for chunk in response.content.iter_chunked(65536):
+                    f.write(chunk)
+            if self.is_bad_media_file(tmp_path):
+                logger.error(f"❌ API sent empty/non-media data for {video_id}")
+                return None
+            if not os.path.exists(file_path):
+                os.replace(tmp_path, file_path)
+            logger.info(f"✅ [API SUCCESS] Downloaded: {file_path}")
+            return file_path
+        finally:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+
+    # Telegram cache link: speed settings (seconds)
+    _TG_HEDGE = 0.7    # itne me jawab na aaye toh agla client bhi saath me try hota hai
+    _TG_FIND = 6       # message dhundhne ka max time (sab clients milake)
+    _TG_STALL = 6      # itni der tak download me progress na ho toh client chhod do
+    _tg_fast_client = None   # jis client se last time download hua, agli baar wahi pehle
+
+    async def _find_telegram_message(self, clients: list, chat, msg_id: int):
+        """Race the clients (staggered). Returns (client, message) from the first that answers."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self._TG_FIND
+        queue, running = list(clients), {}
+        try:
+            while queue or running:
+                if queue:
+                    client = queue.pop(0)
+                    running[asyncio.ensure_future(client.get_messages(chat, msg_id))] = client
+                left = deadline - loop.time()
+                if left <= 0:
+                    break
+                done, _ = await asyncio.wait(
+                    running,
+                    timeout=min(self._TG_HEDGE, left) if queue else left,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                for task in done:
+                    client = running.pop(task)
+                    if task.exception():
+                        logger.warning(f"Telegram get_messages failed: {type(task.exception()).__name__}")
+                        continue
+                    msg = task.result()
+                    if msg and not getattr(msg, "empty", False) and (
+                        msg.video or msg.audio or msg.voice or msg.document
+                    ):
+                        return client, msg
+        finally:
+            for task in running:
+                task.cancel()
+            if running:
+                await asyncio.gather(*running, return_exceptions=True)
+        return None, None
+
+    async def _download_with_stall_check(self, client, msg, path: str) -> Optional[str]:
+        """download_media, but give up as soon as no bytes arrive for _TG_STALL seconds."""
+        loop = asyncio.get_running_loop()
+        start = last = loop.time()
+
+        async def progress(current, total):
+            nonlocal last
+            last = loop.time()
+
+        task = asyncio.ensure_future(
+            client.download_media(msg, file_name=os.path.abspath(path), progress=progress)
+        )
+        try:
+            while True:
+                done, _ = await asyncio.wait({task}, timeout=0.5)
+                if done:
+                    return task.result()
+                now = loop.time()
+                if now - last > self._TG_STALL or now - start > self.api_stream_timeout:
+                    raise asyncio.TimeoutError("download stalled")
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    async def _download_telegram_link(self, match, video_id: str, video: bool, tmp_path: str, stream: bool = False) -> Optional[str]:
+        """Download the media behind a t.me message link using whichever client is fastest."""
+        from ArtistMusic import userbot  # lazy: avoids import-order problems
+
+        private_id, username, msg_id = match.groups()
+        chat = int(f"-100{private_id}") if private_id else username
+        clients = [app, *getattr(userbot, "clients", [])]
+        clients.sort(key=lambda c: c is not self._tg_fast_client)
+
+        while clients:
+            client, msg = await self._find_telegram_message(clients, chat, int(msg_id))
+            if client is None:
+                return None
+            clients.remove(client)
+
+            media = msg.video or msg.audio or msg.voice or msg.document
+            mime = (getattr(media, "mime_type", "") or "").lower()
+            is_video = bool(msg.video) or mime.startswith("video/")
+            if video and not is_video:
+                logger.warning(f"Cached message for {video_id} is audio, but /vplay needs video")
+                return None
+            ext = ".mp4"
+            if not is_video:
+                ext = Path(getattr(media, "file_name", "") or "").suffix.lower()
+                if ext not in {".mp3", ".m4a", ".opus", ".ogg", ".wav", ".flac"}:
+                    ext = ".ogg" if msg.voice else ".m4a"
+
+            size = getattr(media, "file_size", 0) or 0
+            if stream and size:
+                url = await tgstream.start(
+                    video_id, video, client, msg, chat, int(msg_id), size,
+                    os.path.join("downloads", f"{video_id}{ext}"),
+                )
+                if url:
+                    self._tg_fast_client = client
+                    return url
+
+            try:
+                saved = await self._download_with_stall_check(client, msg, tmp_path)
+                if not saved or self.is_bad_media_file(saved):
+                    continue
+                self._tg_fast_client = client
+                final = os.path.join("downloads", f"{video_id}{ext}")
+                if not os.path.exists(final):
+                    os.replace(saved, final)
+                logger.info(f"✅ [API CACHE SUCCESS] Downloaded from Telegram: {final}")
+                return final
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                logger.warning(f"Telegram download failed for {video_id}: {type(e).__name__}: {e}")
+            finally:
+                for leftover in (tmp_path, tmp_path + ".temp"):
+                    if os.path.exists(leftover):
+                        os.remove(leftover)
+        return None
 
     async def download_via_cookies(self, video_id: str, video: bool = False) -> Optional[str]:
         """
@@ -707,183 +825,7 @@ class YouTube:
             logger.error(f"Playlist extraction error: {e}")
             raise
 
-    async def try_logger_cache(self, video_id: str, video: bool = False) -> Optional[str]:
-        """
-        Check if this track was already played before and cached in the logger
-        group. If so, pull it straight from Telegram (fast, no yt-dlp/API call
-        needed) instead of downloading it from YouTube again.
-
-        Bot token aur Logger Group ID same rahe toh kitne bhi redeploy ho,
-        cache hamesha kaam karega. file_id Telegram mein permanent hota hai
-        jab tak message logger group mein exist kare.
-
-        Args:
-            video_id: YouTube video ID
-            video: True to look up the video cache, False for audio
-
-        Returns:
-            Path to the downloaded file, or None if there's no valid cache.
-        """
-        # Logger cache is OFF by default (toggle with /loggercache on)
-        if not config.LOGGER_ID or not db.is_logger_cache():
-            return None
-
-        # /play bhi video wali cache copy use kar sakta hai
-        cache_video = True
-        cached = await db.get_song_cache(video_id, video=True)
-        if not cached and not video:
-            cache_video = False
-            cached = await db.get_song_cache(video_id, video=False)
-        if not cached:
-            return None
-
-        file_id = cached.get("file_id")
-        message_id = cached.get("message_id")
-
-        if not file_id:
-            return None
-
-        os.makedirs("downloads", exist_ok=True)
-        # audio-only copy ko .mp4 naam nahi dete, warna /vplay usko video samajh lega
-        file_path = f"downloads/{video_id}.{'mp4' if cache_video else 'm4a'}"
-
-        # Disk pe already hai (same session mein dobaara play hua)
-        if os.path.exists(file_path) and os.path.getsize(file_path) > 0:
-            if self.is_bad_media_file(file_path):
-                logger.warning(f"⚠️ [CACHE] {video_id} on disk is broken — removing and re-fetching")
-                try:
-                    os.remove(file_path)
-                except OSError:
-                    pass
-            else:
-                logger.info(f"⚡ [CACHE HIT] {video_id} already on disk")
-                return file_path
-
-        # Attempt 1: file_id se direct download karo
-        try:
-            logger.info(f"⚡ [CACHE HIT] Fetching {video_id} from logger group via file_id...")
-            downloaded = await app.download_media(file_id, file_name=file_path)
-            if downloaded and os.path.exists(downloaded) and os.path.getsize(downloaded) > 0:
-                if self.is_bad_media_file(downloaded):
-                    logger.warning(f"⚠️ [CACHE] Logger copy of {video_id} is broken — clearing it")
-                    os.remove(downloaded)
-                    await db.delete_song_cache(video_id, video=cache_video)
-                    return None
-                logger.info(f"✅ [CACHE] Served {video_id} instantly from logger group")
-                return downloaded
-            # file download hua par empty hai — disk file saaf karo aur fallback try karo
-            if os.path.exists(file_path):
-                os.remove(file_path)
-        except Exception as e:
-            logger.warning(f"⚠️ [CACHE] file_id fetch failed for {video_id}: {e}")
-            # file_id fail hua — disk pe adha file hoga toh hatao
-            if os.path.exists(file_path):
-                os.remove(file_path)
-
-        # Attempt 2: message_id se logger group message forward karke download karo
-        # (file_id kabhi kabhi Telegram internally refresh karta hai, message se
-        #  naya file_id milta hai bina re-download ke YouTube se)
-        if message_id:
-            try:
-                logger.info(f"⚡ [CACHE] Trying message_id fallback for {video_id}...")
-                msg = await app.get_messages(config.LOGGER_ID, message_id)
-                if msg and not msg.empty:
-                    media_obj = msg.audio or msg.video or msg.document or msg.voice
-                    if media_obj:
-                        # Naya fresh file_id mil gaya — update karo MongoDB mein
-                        fresh_file_id = media_obj.file_id
-                        await db.set_song_cache(video_id, fresh_file_id, message_id, video=cache_video)
-                        logger.info(f"🔄 [CACHE] Refreshed file_id for {video_id}, downloading...")
-                        downloaded = await app.download_media(fresh_file_id, file_name=file_path)
-                        if downloaded and os.path.exists(downloaded) and os.path.getsize(downloaded) > 0:
-                            if self.is_bad_media_file(downloaded):
-                                logger.warning(f"⚠️ [CACHE] Logger copy of {video_id} is broken — clearing it")
-                                os.remove(downloaded)
-                                await db.delete_song_cache(video_id, video=cache_video)
-                                return None
-                            logger.info(f"✅ [CACHE] Served {video_id} via refreshed file_id")
-                            return downloaded
-                        if os.path.exists(file_path):
-                            os.remove(file_path)
-            except Exception as e:
-                logger.warning(f"⚠️ [CACHE] message_id fallback failed for {video_id}: {e}")
-                if os.path.exists(file_path):
-                    os.remove(file_path)
-
-        # Dono attempts fail — ab cache delete karo aur fresh YouTube download hoga
-        # NOTE: Yeh tab hi hoga jab logger group ka message delete ho gaya ho
-        logger.warning(f"⚠️ [CACHE] Both attempts failed for {video_id} — clearing stale cache entry")
-        await db.delete_song_cache(video_id, video=cache_video)
-        return None
-
-    async def cache_to_logger(self, video_id: str, file_path: str, video: bool = False) -> None:
-        """
-        Upload a freshly downloaded track to the logger group and remember its
-        file_id, so the next time anyone (in any group) plays the same song it
-        can be served instantly from Telegram instead of being re-downloaded.
-
-        Runs as a fire-and-forget background task so it never delays playback.
-        """
-        # Logger cache is OFF by default (toggle with /loggercache on)
-        if not config.LOGGER_ID or not db.is_logger_cache():
-            return
-        if str(file_path).startswith("http"):   # SnehCache stream, nothing on disk
-            return
-
-        # .mp4 file video hi hai (chahe /play se aayi ho), usko video cache me rakho
-        video = video or file_path.endswith(".mp4")
-
-        # Same track ka upload already chal raha ho toh dobara mat karo
-        # (download task + preload task dono is function ko call karte hain)
-        ukey = (video_id, video)
-        if ukey in self._uploading:
-            return
-        self._uploading.add(ukey)
-
-        # Agar MongoDB mein pehle se hai toh dobara upload mat karo
-        # (redeploy ke baad fresh download hua lekin cache already valid tha)
-        existing = await db.get_song_cache(video_id, video=video)
-        if existing and existing.get("file_id"):
-            logger.info(f"⏭️ [CACHE] {video_id} already in logger group DB — skipping re-upload")
-            self._uploading.discard(ukey)
-            return
-
-        try:
-            caption = f"🎵 <b>Cached Track</b>\n\n<b>ID:</b> <code>{video_id}</code>"
-            if video:
-                sent = await app.send_video(
-                    chat_id=config.LOGGER_ID,
-                    video=file_path,
-                    caption=caption,
-                    disable_notification=True,
-                )
-            else:
-                sent = await app.send_audio(
-                    chat_id=config.LOGGER_ID,
-                    audio=file_path,
-                    caption=caption,
-                    disable_notification=True,
-                )
-
-            # The requested type (audio/video) and the actual container
-            # Telegram stores it as can differ — e.g. an "audio" request
-            # sometimes only has a muxed video+audio stream available, so
-            # Telegram may file it under .video or .document instead of
-            # .audio. Grab whichever field actually came back.
-            media_obj = sent.audio or sent.video or sent.document or sent.voice
-            if not media_obj:
-                logger.warning(f"⚠️ Logger upload for {video_id} returned no usable media object")
-                return
-
-            tg_file_id = media_obj.file_id
-            await db.set_song_cache(video_id, tg_file_id, sent.id, video=video)
-            logger.info(f"📥 Cached {video_id} to logger group for instant future plays")
-        except Exception as e:
-            logger.warning(f"⚠️ Failed to cache {video_id} to logger group: {e}")
-        finally:
-            self._uploading.discard(ukey)
-
-    async def download(self, video_id: str, is_live: bool = False, video: bool = False) -> Optional[str]:
+    async def download(self, video_id: str, is_live: bool = False, video: bool = False, stream: bool = False) -> Optional[str]:
         """
         Dedupe wrapper: agar same video_id ka download pehle se chal raha hai
         toh naya download start nahi hota, usi ka result share hota hai.
@@ -891,11 +833,19 @@ class YouTube:
         if is_live:
             return await self._download_impl(video_id, is_live=True, video=video)
 
-        key = (video_id, video)
+        session = tgstream.get(video_id, video)
+        if session:  # ye gaana abhi Telegram se stream ho raha hai
+            if stream:
+                return session.url
+            path = await asyncio.shield(session.done)
+            if path:
+                return path
+
+        key = (video_id, video, stream)
         task = self._inflight.get(key)
         if task is None or task.done():
             task = asyncio.ensure_future(
-                self._download_impl(video_id, is_live=False, video=video)
+                self._download_impl(video_id, is_live=False, video=video, stream=stream)
             )
             self._inflight[key] = task
             task.add_done_callback(
@@ -906,7 +856,7 @@ class YouTube:
         # shield: ek waiter cancel ho toh baaki waiters ka download na ruke
         return await asyncio.shield(task)
 
-    async def _download_impl(self, video_id: str, is_live: bool = False, video: bool = False) -> Optional[str]:
+    async def _download_impl(self, video_id: str, is_live: bool = False, video: bool = False, stream: bool = False) -> Optional[str]:
         """
         Download audio/video from YouTube.
         
@@ -969,49 +919,15 @@ class YouTube:
         # get downloaded again. Valid cached songs are NOT touched.
         await self.purge_bad_download(video_id, video=video)
 
-        # ⚡ Try instant cache from logger group first (same song played before
-        # in any group gets served straight from Telegram, no re-download)
-        cached_path = await self.try_logger_cache(video_id, video=video)
-        if cached_path:
-            return cached_path
-
-        # ⚡ SnehCache aur API dono ek saath: jo pehle gaana de, wahi play hota hai, dusra cancel
-        local = [f"downloads/{video_id}.mp4"] + ([] if video else [f"downloads/{video_id}.m4a"])
-        cache_task = api_task = None
-        if not any(os.path.exists(p) for p in local):
-            cache_task = asyncio.create_task(sneh.lookup(video_id, video))
+        result = None
         if self.enable_api and self.api_url and self.artistbots_key:
             logger.info(f"🎯 [PRIORITY 1] Trying API download for {video_id}")
-            api_task = asyncio.create_task(self.download_via_api(self.base + video_id, video=video))
-
-        result = None
-        pending = {t for t in (cache_task, api_task) if t}
-        try:
-            while pending:
-                done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
-                if cache_task in done and cache_task.result():
-                    return cache_task.result()
-                if api_task in done:
-                    result = api_task.result()
-                    if result:
-                        break
-                    logger.warning(f"⚠️ [API FAILED] {video_id}")
-        finally:
-            for task in pending:
-                task.cancel()
-            if pending:
-                await asyncio.gather(*pending, return_exceptions=True)
-            if api_task in pending:   # remove the half-downloaded file of the cancelled request
-                try:
-                    os.remove(f"downloads/{video_id}.mp4.{'v' if video else 'a'}.part")
-                except OSError:
-                    pass
+            result = await self.download_via_api(self.base + video_id, video=video, stream=stream)
+            if not result:
+                logger.warning(f"⚠️ [API FAILED] {video_id}")
 
         if result:
             logger.info(f"✅ [SUCCESS] Downloaded via API: {video_id}")
-            asyncio.create_task(self.cache_to_logger(video_id, result, video=video))
-            # .mp4 video file hai (chahe /play se aayi ho), SnehCache me video me hi jayegi
-            sneh.store(video_id, result, video or result.endswith(".mp4"))
             return result
 
         # Try cookies as fallback (Secondary)
@@ -1021,9 +937,6 @@ class YouTube:
             
             if result:
                 logger.info(f"✅ [SUCCESS] Downloaded via cookies: {video_id}")
-                asyncio.create_task(self.cache_to_logger(video_id, result, video=video))
-                # .mp4 video file hai (chahe /play se aayi ho), SnehCache me video me hi jayegi
-                sneh.store(video_id, result, video or result.endswith(".mp4"))
                 return result
             else:
                 logger.error(f"❌ [COOKIES FAILED] Could not download {video_id}")

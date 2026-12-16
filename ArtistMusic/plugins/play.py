@@ -469,7 +469,7 @@ async def play_hndlr(
     if not tracks:
         return
     added = playlist_to_queue(chat_id, tracks)
-    # Playlist tracks queued -> download + upload to logger group right away
+    # Playlist tracks queued -> download right away
     try:
         from ArtistMusic import preload
         asyncio.create_task(preload.start_preload(chat_id))

@@ -143,16 +143,15 @@ class Config:
         self.VIDEO_MAX_HEIGHT: int = self._parse_video_height()
 
         # ArtistBots API t.me/Artistbots 
-        self.ARTISTBOTS_API_URL: str = getenv("ARTISTBOTS_API_URL", "https://api.artistbotsapi.bond")
+        self.ARTISTBOTS_API_URL: str = getenv("ARTISTBOTS_API_URL", "https://api.snehbots.bond")
         self.ARTISTBOTS_KEY: str = getenv("ARTISTBOTS_KEY", "")
         self.ENABLE_API: bool = self._str_to_bool(getenv("ENABLE_API", "True"))
         self.ENABLE_COOKIES_FALLBACK: bool = self._str_to_bool(getenv("ENABLE_COOKIES_FALLBACK", "True"))
         self.API_TIMEOUT: int = int(getenv("API_TIMEOUT", "60"))
         self.API_STREAM_TIMEOUT: int = int(getenv("API_STREAM_TIMEOUT", "300"))
 
-        # SnehCache (B2 song cache Worker)
-        self.SNEH_BACKEND_URL: str = getenv("SNEH_BACKEND_URL", "").strip().rstrip("/")
-        self.SNEH_BACKEND_KEY: str = getenv("SNEH_BACKEND_KEY", "").strip()
+        # Play Telegram-cached songs while they are still downloading
+        self.TG_DIRECT_PLAY: bool = self._str_to_bool(getenv("TG_DIRECT_PLAY", "True"))
 
         # YouTube Cookies
         self.COOKIES_URL: List[str] = self._parse_cookies()

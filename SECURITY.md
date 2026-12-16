@@ -82,7 +82,7 @@ Please include:
 
 - [ ] Use a **separate Telegram account** for the assistant (`STRING_SESSION`). Never use your main account.
 - [ ] Enable two-step verification on the owner account and on the assistant account.
-- [ ] Keep the **logger group private** — it receives logs and the song cache.
+- [ ] Keep the **logger group private** — it receives logs.
 - [ ] Give the bot only the admin rights it needs.
 
 **Owner power**
