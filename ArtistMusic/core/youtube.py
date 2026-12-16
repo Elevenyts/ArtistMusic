@@ -54,6 +54,9 @@ class YouTube:
         # Same (video_id, video) ke parallel downloads ko ek hi task se serve karne ke liye
         self._inflight: dict[tuple[str, bool], asyncio.Future] = {}
 
+        # Jin video ids ka download API ke Telegram (t.me) link se hua (log me "Snehbots" tag ke liye)
+        self._api_tg_ids: set[str] = set()
+
         # Regular expression to match YouTube URLs
         self.regex = re.compile(
             r"(https?://)?(www\.|m\.|music\.)?"
@@ -169,18 +172,27 @@ class YouTube:
             return ".mp3"
         return None
 
-    def _detect_ext(self, path: str, response=None, video: bool = False) -> str:
-        """Extension chunne ka order: file bytes -> Content-Disposition -> Content-Type -> default."""
-        ext = self._sniff_ext(path)
-        if ext:
-            return ext
+    def _ext_from_name(self, name, video: bool = False) -> Optional[str]:
+        """API ke `filename` (ya header) ka extension, agar /play ya /vplay ke liye valid ho."""
+        ext = Path(str(name or "").strip().strip('"')).suffix.lower()
+        allowed = self._VIDEO_EXTS if video else (self._AUDIO_EXTS | self._CONTAINER_EXTS)
+        return ext if ext in allowed else None
+
+    def _detect_ext(self, path: str, response=None, video: bool = False, api_ext: Optional[str] = None) -> str:
+        """Extension chunne ka order: API filename -> Content-Disposition -> file bytes -> Content-Type -> default."""
+        if api_ext:
+            return api_ext
         if response is not None:
             disp = response.headers.get("content-disposition") or ""
             m = re.search(r'filename\*?=(?:UTF-8\'\')?"?([^";]+)', disp, re.I)
             if m:
-                suffix = Path(m.group(1)).suffix.lower()
-                if suffix in self._VIDEO_EXTS | self._AUDIO_EXTS:
-                    return suffix
+                ext = self._ext_from_name(m.group(1), video)
+                if ext:
+                    return ext
+        ext = self._sniff_ext(path)
+        if ext:
+            return ext
+        if response is not None:
             ctype = (response.headers.get("content-type") or "").split(";")[0].strip().lower()
             if ctype in self._MIME_EXT:
                 return self._MIME_EXT[ctype]
@@ -335,7 +347,25 @@ class YouTube:
         video_id = track.id
         if getattr(track, "is_live", False):
             return await self.download(video_id, is_live=True, video=video)
-        return await self.download(video_id, video=video, stream=config.TG_DIRECT_PLAY)
+        result = await self.download(video_id, video=video, stream=config.TG_DIRECT_PLAY)
+        if result and video_id in self._api_tg_ids:
+            await self._tag_play_log(track)
+        return result
+
+    async def _tag_play_log(self, track) -> None:
+        """Play log message me '🎵: Snehbots' line jodta hai (sirf jab song Telegram link se aaya ho)."""
+        msg = getattr(track, "log_msg", None)
+        if not msg or getattr(track, "log_tagged", False):
+            return
+        track.log_tagged = True
+        html = getattr(msg, "_log_html", None)
+        if not html:
+            return
+        new = html.replace("</blockquote>", "\n🎵: Snehbots</blockquote>", 1) if "</blockquote>" in html else html + "\n🎵: Snehbots"
+        try:
+            await msg.edit_text(new)
+        except Exception as e:
+            logger.warning(f"Could not tag play log: {type(e).__name__}: {e}")
 
     async def download_via_api(self, link: str, video: bool = False, stream: bool = False) -> Optional[str]:
         """
@@ -402,6 +432,7 @@ class YouTube:
             # /play aur /vplay saath chalein toh dono ki temp file alag rahe
             tmp_path = f"{base_path}.{'v' if video else 'a'}.part"
 
+            _t0 = time.perf_counter()
             async with aiohttp.ClientSession() as session:
                 data = None
                 async with session.get(
@@ -421,23 +452,36 @@ class YouTube:
                         # API ne seedha file bhej di
                         return await self._save_api_response(response, video_id, video, tmp_path)
 
+                logger.info(f"⏱ [timing] API reply for {video_id}: {time.perf_counter() - _t0:.2f}s")
                 if not isinstance(data, dict) or data.get("status") != "ok":
                     msg = data.get("message") if isinstance(data, dict) else data
                     logger.error(f"❌ API error for {video_id}: {str(msg)[:200]}")
                     return None
 
+                # /vplay ne video maangi par API ne audio de di -> use mat karo (cookies fallback chalega)
+                if video and str(data.get("type") or "").lower() == "audio":
+                    logger.error(f"❌ API returned audio for video request ({video_id})")
+                    return None
+                try:
+                    expected_size = int(data.get("size_bytes") or 0)
+                except (TypeError, ValueError):
+                    expected_size = 0
+
+                # API ka diya hua filename (mp3 / mp4 / m4a / webm ...) -> wahi extension use hoga
+                api_ext = self._ext_from_name(data.get("filename"), video)
+
                 link_url = data.get("download_url")
                 if isinstance(link_url, str) and link_url:
                     tg_link = re.fullmatch(
-                        r"https?://(?:t|telegram)\.me/(?:c/(\d+)|([A-Za-z]\w{3,}))/(?:\d+/)?(\d+)/?(?:\?.*)?",
+                        r"https?://(?:www\.)?(?:t\.me|telegram\.me|telegram\.dog)/(?:c/(\d+)|([A-Za-z]\w{3,}))/(?:\d+/)?(\d+)/?(?:\?.*)?",
                         link_url,
                     )
                     if tg_link:
                         logger.info(f"⚡ API cache hit for {video_id}: {link_url}")
-                        path = await self._download_telegram_link(tg_link, video_id, video, tmp_path, stream)
+                        path = await self._download_telegram_link(tg_link, video_id, video, tmp_path, stream, api_ext)
                     else:
                         path = await self._download_api_url(
-                            session, urljoin(api_endpoint, link_url), None, video_id, video, tmp_path
+                            session, urljoin(api_endpoint, link_url), None, video_id, video, tmp_path, expected_size, api_ext
                         )
                     if path:
                         return path
@@ -446,7 +490,7 @@ class YouTube:
 
                 logger.warning(f"↩️ download_url failed for {video_id}, retrying with format=file")
                 return await self._download_api_url(
-                    session, api_endpoint, {**params, "format": "file"}, video_id, video, tmp_path
+                    session, api_endpoint, {**params, "format": "file"}, video_id, video, tmp_path, expected_size, api_ext
                 )
 
         except asyncio.TimeoutError:
@@ -460,7 +504,8 @@ class YouTube:
             return None
 
     async def _download_api_url(
-        self, session, url: str, params: Optional[dict], video_id: str, video: bool, tmp_path: str
+        self, session, url: str, params: Optional[dict], video_id: str, video: bool, tmp_path: str, expected_size: int = 0,
+        api_ext: Optional[str] = None,
     ) -> Optional[str]:
         """Download a file URL (signed download_url, or /download?format=file)."""
         try:
@@ -470,12 +515,15 @@ class YouTube:
                 if response.status != 200:
                     logger.error(f"File download returned status {response.status} for {video_id}")
                     return None
-                return await self._save_api_response(response, video_id, video, tmp_path)
+                return await self._save_api_response(response, video_id, video, tmp_path, expected_size, api_ext)
         except (asyncio.TimeoutError, aiohttp.ClientError, OSError) as e:
             logger.error(f"🌐 File download failed for {video_id}: {type(e).__name__}")
             return None
 
-    async def _save_api_response(self, response, video_id: str, video: bool, tmp_path: str) -> Optional[str]:
+    async def _save_api_response(
+        self, response, video_id: str, video: bool, tmp_path: str, expected_size: int = 0,
+        api_ext: Optional[str] = None,
+    ) -> Optional[str]:
         """Stream a media response to disk; real format detect karke sahi extension ke saath save."""
         ctype = (response.headers.get("content-type") or "").lower()
         if any(t in ctype for t in ("json", "html", "text/")):
@@ -488,7 +536,14 @@ class YouTube:
             if self.is_bad_media_file(tmp_path):
                 logger.error(f"❌ API sent empty/non-media data for {video_id}")
                 return None
-            ext = self._detect_ext(tmp_path, response, video)
+            size = os.path.getsize(tmp_path)
+            if expected_size and size < expected_size * 0.95:
+                logger.error(f"❌ API file incomplete for {video_id}: {size}/{expected_size} bytes")
+                return None
+            if video and await asyncio.to_thread(self._has_video_stream, tmp_path) is False:
+                logger.error(f"❌ API file has no video stream for {video_id}")
+                return None
+            ext = self._detect_ext(tmp_path, response, video, api_ext)
             final = os.path.join("downloads", f"{video_id}{ext}")
             if not os.path.exists(final):
                 os.replace(tmp_path, final)
@@ -564,7 +619,10 @@ class YouTube:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
 
-    async def _download_telegram_link(self, match, video_id: str, video: bool, tmp_path: str, stream: bool = False) -> Optional[str]:
+    async def _download_telegram_link(
+        self, match, video_id: str, video: bool, tmp_path: str, stream: bool = False,
+        api_ext: Optional[str] = None,
+    ) -> Optional[str]:
         """Download the media behind a t.me message link using whichever client is fastest."""
         from ArtistMusic import userbot  # lazy: avoids import-order problems
 
@@ -574,10 +632,12 @@ class YouTube:
         clients.sort(key=lambda c: c is not self._tg_fast_client)
 
         while clients:
+            _t0 = time.perf_counter()
             client, msg = await self._find_telegram_message(clients, chat, int(msg_id))
             if client is None:
                 return None
             clients.remove(client)
+            logger.info(f"⏱ [timing] Telegram message found for {video_id}: {time.perf_counter() - _t0:.2f}s")
 
             media = msg.video or msg.audio or msg.voice or msg.document
             mime = (getattr(media, "mime_type", "") or "").lower()
@@ -586,7 +646,9 @@ class YouTube:
                 logger.warning(f"Cached message for {video_id} is audio, but /vplay needs video")
                 return None
             name_ext = Path(getattr(media, "file_name", "") or "").suffix.lower()
-            if is_video:
+            if api_ext:
+                ext = api_ext   # API JSON ke filename ka extension sabse pehle
+            elif is_video:
                 ext = name_ext if name_ext in self._VIDEO_EXTS else self._MIME_EXT.get(mime, ".mp4")
                 if ext not in self._VIDEO_EXTS:
                     ext = ".mp4"
@@ -597,12 +659,15 @@ class YouTube:
 
             size = getattr(media, "file_size", 0) or 0
             if stream and size:
+                _t1 = time.perf_counter()
                 url = await tgstream.start(
                     video_id, video, client, msg, chat, int(msg_id), size,
                     os.path.join("downloads", f"{video_id}{ext}"),
                 )
                 if url:
+                    logger.info(f"⏱ [timing] first Telegram chunk for {video_id}: {time.perf_counter() - _t1:.2f}s")
                     self._tg_fast_client = client
+                    self._api_tg_ids.add(video_id)
                     return url
 
             try:
@@ -610,6 +675,7 @@ class YouTube:
                 if not saved or self.is_bad_media_file(saved):
                     continue
                 self._tg_fast_client = client
+                self._api_tg_ids.add(video_id)
                 final = os.path.join("downloads", f"{video_id}{ext}")
                 if not os.path.exists(final):
                     os.replace(saved, final)

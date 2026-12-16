@@ -45,10 +45,21 @@ class Session:
     def url(self) -> str:
         return f"http://127.0.0.1:{_port}/{self.token}/{os.path.basename(self.final)}"
 
-    async def _fetch(self, start: int, count: int) -> None:
+    def _launch(self, start: int, count: int):
+        """Register the chunk futures right away and run the request as a task."""
         loop = asyncio.get_running_loop()
         futures = {i: loop.create_future() for i in range(start, start + count)}
         self.inflight.update(futures)
+        task = asyncio.ensure_future(self._run(futures))
+        return futures, task
+
+    async def _fetch(self, start: int, count: int) -> None:
+        _, task = self._launch(start, count)
+        await task
+
+    async def _run(self, futures: dict) -> None:
+        start = next(iter(futures))
+        count = len(futures)
         stream = None
         try:
             stream = self.client.stream_media(self.msg, offset=start, limit=count)
@@ -75,6 +86,11 @@ class Session:
                 except Exception:
                     pass
 
+    @staticmethod
+    def _reap(task) -> None:
+        if not task.cancelled() and task.exception():
+            logger.warning(f"[direct play] read-ahead failed: {type(task.exception()).__name__}")
+
     async def chunk(self, i: int) -> bytes:
         for attempt in range(3):
             if i in self.have:
@@ -88,9 +104,17 @@ class Session:
             if fut:
                 await asyncio.shield(fut)
                 continue
+            # ffmpeg is waiting for chunk i: fetch it AND the next few in the same request
+            # (read-ahead), and hand chunk i over as soon as it arrives.
+            count = 1
+            while (count < BATCH and i + count < self.total
+                   and (i + count) not in self.have and (i + count) not in self.inflight):
+                count += 1
+            futures, task = self._launch(i, count)
+            task.add_done_callback(self._reap)
             self.urgent += 1
             try:
-                await self._fetch(i, 1)
+                await asyncio.shield(futures[i])
             except Exception as e:
                 logger.warning(f"[direct play] chunk {i} failed: {type(e).__name__}")
             finally:

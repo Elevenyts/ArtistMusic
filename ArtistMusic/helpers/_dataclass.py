@@ -49,3 +49,5 @@ class Track:
     view_count: str = None
     is_live: bool = False
     video: bool = False  # ← ADDED
+    log_msg: object = None  # play-log message (Snehbots tag edit ke liye)
+    log_tagged: bool = False

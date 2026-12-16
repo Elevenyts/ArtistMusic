@@ -359,7 +359,7 @@ async def play_hndlr(
         return
 
     if await db.is_logger():
-        await utils.play_log(m, file.title, file.duration)
+        file.log_msg = await utils.play_log(m, file.title, file.duration)
 
     file.user = mention
     file.user_id = requester_id
