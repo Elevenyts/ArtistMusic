@@ -6,8 +6,8 @@
 # Powered By   : Artist
 # Type         : API Based Telegram Music Bot
 #
-# Bot          : @ArtistApibot
-# Channel      : https://t.me/artistbots
+# Bot          : @snehapibot
+# Channel      : https://t.me/Snehbots
 # GitHub       : https://github.com/elevenyts/ArtistMusic
 #
 # Unauthorized copying, modification, or redistribution
@@ -44,8 +44,8 @@ class YouTube:
         self.warned = False
 
         # Get API configuration from config
-        self.api_url = config.ARTISTBOTS_API_URL
-        self.artistbots_key = config.ARTISTBOTS_KEY
+        self.api_url = config.SNEHBOTS_API_URL
+        self.snehbots_key = config.SNEHBOTS_KEY
         self.enable_api = config.ENABLE_API
         self.enable_cookies_fallback = config.ENABLE_COOKIES_FALLBACK
         self.api_timeout = config.API_TIMEOUT
@@ -72,8 +72,8 @@ class YouTube:
         logger.info(f"🎵 API Priority: {'ENABLED' if self.enable_api else 'DISABLED'}")
         if self.enable_api:
             logger.info(f"🔗 API URL: {self.api_url}")
-            if self.artistbots_key:
-                masked_key = self.artistbots_key[:8] + "..." if len(self.artistbots_key) > 8 else "***"
+            if self.snehbots_key:
+                masked_key = self.snehbots_key[:8] + "..." if len(self.snehbots_key) > 8 else "***"
                 logger.info(f"🔑 API Key: {masked_key}")
             else:
                 logger.warning("⚠️ No API Key configured!")
@@ -124,35 +124,124 @@ class YouTube:
             tgstream.drop(video_id)
         return removed
 
+    # ───────────── format detection (m4a / mp3 / mp4 / webm / ... kuch bhi ho sakta hai) ─────────────
+    _VIDEO_EXTS = {".mp4", ".mkv", ".webm", ".mov"}
+    _AUDIO_EXTS = {".m4a", ".mp3", ".opus", ".ogg", ".wav", ".flac", ".aac", ".webm"}
+    _CONTAINER_EXTS = {".mp4", ".mkv", ".mov"}   # /play inhe audio ke liye bhi use kar sakta hai
+    _MIME_EXT = {
+        "audio/mp4": ".m4a", "audio/x-m4a": ".m4a", "audio/m4a": ".m4a", "audio/aac": ".aac",
+        "audio/mpeg": ".mp3", "audio/mp3": ".mp3",
+        "audio/ogg": ".ogg", "audio/opus": ".opus", "application/ogg": ".ogg",
+        "audio/webm": ".webm", "video/webm": ".webm",
+        "audio/wav": ".wav", "audio/x-wav": ".wav", "audio/wave": ".wav",
+        "audio/flac": ".flac", "audio/x-flac": ".flac",
+        "video/mp4": ".mp4", "video/x-matroska": ".mkv", "video/quicktime": ".mov",
+    }
+
+    @staticmethod
+    def _sniff_ext(path: str) -> Optional[str]:
+        """File ke andar ke bytes dekh kar real extension batata hai (naam/header pe bharosa nahi)."""
+        try:
+            with open(path, "rb") as f:
+                head = f.read(4096)
+        except OSError:
+            return None
+        if len(head) < 12:
+            return None
+        if head[4:8] == b"ftyp":
+            brand = head[8:12]
+            if brand in (b"M4A ", b"M4B ", b"M4P "):
+                return ".m4a"
+            return ".mov" if brand == b"qt  " else ".mp4"
+        if head[:4] == b"\x1a\x45\xdf\xa3":
+            return ".webm" if b"webm" in head[:64] else ".mkv"
+        if head[:4] == b"OggS":
+            return ".opus" if b"OpusHead" in head[:128] else ".ogg"
+        if head[:4] == b"fLaC":
+            return ".flac"
+        if head[:4] == b"RIFF" and head[8:12] == b"WAVE":
+            return ".wav"
+        if head[:3] == b"ID3":
+            return ".mp3"
+        if head[0] == 0xFF and (head[1] & 0xF6) == 0xF0:
+            return ".aac"
+        if head[0] == 0xFF and (head[1] & 0xE0) == 0xE0:
+            return ".mp3"
+        return None
+
+    def _detect_ext(self, path: str, response=None, video: bool = False) -> str:
+        """Extension chunne ka order: file bytes -> Content-Disposition -> Content-Type -> default."""
+        ext = self._sniff_ext(path)
+        if ext:
+            return ext
+        if response is not None:
+            disp = response.headers.get("content-disposition") or ""
+            m = re.search(r'filename\*?=(?:UTF-8\'\')?"?([^";]+)', disp, re.I)
+            if m:
+                suffix = Path(m.group(1)).suffix.lower()
+                if suffix in self._VIDEO_EXTS | self._AUDIO_EXTS:
+                    return suffix
+            ctype = (response.headers.get("content-type") or "").split(";")[0].strip().lower()
+            if ctype in self._MIME_EXT:
+                return self._MIME_EXT[ctype]
+        return ".mp4" if video else ".m4a"
+
+    @staticmethod
+    def _has_video_stream(path: str) -> Optional[bool]:
+        """True/False via ffprobe (cover-art ko video nahi gintay). ffprobe na ho toh None."""
+        import json as _json
+        import subprocess
+        try:
+            out = subprocess.run(
+                [
+                    "ffprobe", "-v", "error", "-select_streams", "v",
+                    "-show_entries", "stream=codec_type:stream_disposition=attached_pic",
+                    "-of", "json", path,
+                ],
+                capture_output=True, text=True, timeout=10,
+            )
+            if out.returncode != 0:
+                return None
+            streams = _json.loads(out.stdout or "{}").get("streams", [])
+            return any(not (s.get("disposition") or {}).get("attached_pic") for s in streams)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None
+
+    def _usable_for(self, path: str, video: bool) -> bool:
+        """Kya ye file /play (audio) ya /vplay (video) ke kaam ki hai?"""
+        ext = Path(path).suffix.lower()
+        if video:
+            if ext not in self._VIDEO_EXTS:
+                return False
+            has_video = self._has_video_stream(path)
+            if has_video is None:
+                return ext != ".webm"   # webm audio-only bhi hota hai; pakka na ho toh re-download
+            return has_video
+        return ext in self._AUDIO_EXTS or ext in self._CONTAINER_EXTS
+
+    def _find_cached(self, video_id: str, video: bool = False) -> Optional[str]:
+        """Disk pe is video ki koi bhi sahi file dhundho (m4a/mp3/mp4/webm/... jo bhi ho)."""
+        if not video_id:
+            return None
+        found = []
+        for path in glob.glob(f"downloads/{glob.escape(video_id)}.*"):
+            name = Path(path).name
+            if os.path.isdir(path) or re.search(r"\.f\d+\.", name):   # yt-dlp ki adhoori parts
+                continue
+            if Path(path).suffix.lower() not in self._MEDIA_EXTS:
+                continue
+            if self.is_bad_media_file(path) or not self._usable_for(path, video):
+                continue
+            found.append(path)
+        if not found:
+            return None
+        if not video:   # audio chahiye toh pure audio file ko container se upar rakho
+            found.sort(key=lambda p: Path(p).suffix.lower() in self._CONTAINER_EXTS)
+        return sorted(found)[0] if video else found[0]
+
     def _locate_download_file(self, video_id: str, video: bool = False) -> Optional[str]:
         """Locate any completed download file for a video id."""
-        pattern = f"downloads/{video_id}*"
-        candidates = sorted([
-            path for path in glob.glob(pattern)
-            if not path.endswith((".part", ".ytdl", ".info.json", ".temp"))
-        ])
-
-        video_exts = {".mp4", ".mkv", ".webm", ".mov"}
-        audio_exts = {".m4a", ".webm", ".opus", ".mp3", ".ogg", ".wav", ".flac"}
-
-        if video:
-            for path in candidates:
-                if os.path.isdir(path):
-                    continue
-                if Path(path).suffix.lower() in video_exts:
-                    return path
-        else:
-            for path in candidates:
-                if os.path.isdir(path):
-                    continue
-                if Path(path).suffix.lower() in audio_exts:
-                    return path
-
-        for path in candidates:
-            if os.path.isdir(path):
-                continue
-            return path
-        return None
+        return self._find_cached(video_id, video)
 
     def get_cookies(self):
         """Get random cookie file from cookies directory."""
@@ -235,7 +324,7 @@ class YouTube:
         """
         Returns the file path to play.
 
-        The song is always fully downloaded first (ArtistBots API `/download`,
+        The song is always fully downloaded first (SnehBots API `/download`,
         then the cookies fallback) and only then handed to the voice chat:
 
         1. already downloaded (disk)                -> local file path
@@ -250,7 +339,7 @@ class YouTube:
 
     async def download_via_api(self, link: str, video: bool = False, stream: bool = False) -> Optional[str]:
         """
-        Download audio/video using ArtistBots API (Primary Method).
+        Download audio/video using SnehBots API (Primary Method).
         
         Args:
             link: YouTube URL or video ID
@@ -264,7 +353,7 @@ class YouTube:
             return None
 
         if not self.api_url:
-            logger.debug("ARTISTBOTS_API_URL not configured")
+            logger.debug("SNEHBOTS_API_URL not configured")
             return None
 
         # Extract video ID from URL
@@ -281,45 +370,37 @@ class YouTube:
 
         DOWNLOAD_DIR = "downloads"
         os.makedirs(DOWNLOAD_DIR, exist_ok=True)
-        
-        # API hamesha video file deta hai, isliye /play aur /vplay dono .mp4 use karte hain.
-        # /play me VC pe video band rehta hai (core/calls.py -> video_flags=IGNORE)
-        file_path = os.path.join(DOWNLOAD_DIR, f"{video_id}.mp4")
 
-        # Check if already downloaded
-        if os.path.exists(file_path):
-            if self.is_bad_media_file(file_path):
-                logger.warning(f"Cached file is broken, re-downloading: {file_path}")
-                try:
-                    os.remove(file_path)
-                except OSError:
-                    pass
-            else:
-                logger.debug(f"File already exists: {file_path}")
-                return file_path
+        # Extension pehle se fix nahi: API jo format de (m4a/mp3/mp4/webm/...), wahi save hoga.
+        base_path = os.path.join(DOWNLOAD_DIR, video_id)
+
+        # Pehle se downloaded file (kisi bhi format me). /vplay ko kabhi audio-only file nahi milti.
+        existing = await asyncio.to_thread(self._find_cached, video_id, video)
+        if existing:
+            logger.debug(f"File already exists: {existing}")
+            return existing
 
         try:
             download_type = "video" if video else "audio"
-            logger.info(f"🚀 [API PRIMARY] Trying ArtistBots API for {video_id} (type: {download_type})")
+            logger.info(f"🚀 [API PRIMARY] Trying SnehBots API for {video_id} (type: {download_type})")
             
             # Prepare API parameters
             params = {
                 "url": video_id,
-                # /play (audio) bhi API ko type=video bhejta hai
-                "type": "video",
+                "type": download_type,
             }
             
             # Add API key if available
-            if self.artistbots_key:
-                params["api_key"] = self.artistbots_key
-                logger.debug(f"Using API key: {self.artistbots_key[:8]}...")
+            if self.snehbots_key:
+                params["api_key"] = self.snehbots_key
+                logger.debug(f"Using API key: {self.snehbots_key[:8]}...")
             else:
-                logger.warning("No ArtistBots API key configured!")
+                logger.warning("No SnehBots API key configured!")
                 return None
             
             api_endpoint = f"{self.api_url.rstrip('/')}/download"
             # /play aur /vplay saath chalein toh dono ki temp file alag rahe
-            tmp_path = f"{file_path}.{'v' if video else 'a'}.part"
+            tmp_path = f"{base_path}.{'v' if video else 'a'}.part"
 
             async with aiohttp.ClientSession() as session:
                 data = None
@@ -338,7 +419,7 @@ class YouTube:
                         data = await response.json(content_type=None)
                     else:
                         # API ne seedha file bhej di
-                        return await self._save_api_response(response, video_id, file_path, tmp_path)
+                        return await self._save_api_response(response, video_id, video, tmp_path)
 
                 if not isinstance(data, dict) or data.get("status") != "ok":
                     msg = data.get("message") if isinstance(data, dict) else data
@@ -356,7 +437,7 @@ class YouTube:
                         path = await self._download_telegram_link(tg_link, video_id, video, tmp_path, stream)
                     else:
                         path = await self._download_api_url(
-                            session, urljoin(api_endpoint, link_url), None, video_id, file_path, tmp_path
+                            session, urljoin(api_endpoint, link_url), None, video_id, video, tmp_path
                         )
                     if path:
                         return path
@@ -365,7 +446,7 @@ class YouTube:
 
                 logger.warning(f"↩️ download_url failed for {video_id}, retrying with format=file")
                 return await self._download_api_url(
-                    session, api_endpoint, {**params, "format": "file"}, video_id, file_path, tmp_path
+                    session, api_endpoint, {**params, "format": "file"}, video_id, video, tmp_path
                 )
 
         except asyncio.TimeoutError:
@@ -379,7 +460,7 @@ class YouTube:
             return None
 
     async def _download_api_url(
-        self, session, url: str, params: Optional[dict], video_id: str, file_path: str, tmp_path: str
+        self, session, url: str, params: Optional[dict], video_id: str, video: bool, tmp_path: str
     ) -> Optional[str]:
         """Download a file URL (signed download_url, or /download?format=file)."""
         try:
@@ -389,13 +470,13 @@ class YouTube:
                 if response.status != 200:
                     logger.error(f"File download returned status {response.status} for {video_id}")
                     return None
-                return await self._save_api_response(response, video_id, file_path, tmp_path)
+                return await self._save_api_response(response, video_id, video, tmp_path)
         except (asyncio.TimeoutError, aiohttp.ClientError, OSError) as e:
             logger.error(f"🌐 File download failed for {video_id}: {type(e).__name__}")
             return None
 
-    async def _save_api_response(self, response, video_id: str, file_path: str, tmp_path: str) -> Optional[str]:
-        """Stream a media response to disk; moved to the final path only after validation."""
+    async def _save_api_response(self, response, video_id: str, video: bool, tmp_path: str) -> Optional[str]:
+        """Stream a media response to disk; real format detect karke sahi extension ke saath save."""
         ctype = (response.headers.get("content-type") or "").lower()
         if any(t in ctype for t in ("json", "html", "text/")):
             logger.error(f"❌ API returned non-media content ({ctype}) for {video_id}")
@@ -407,10 +488,12 @@ class YouTube:
             if self.is_bad_media_file(tmp_path):
                 logger.error(f"❌ API sent empty/non-media data for {video_id}")
                 return None
-            if not os.path.exists(file_path):
-                os.replace(tmp_path, file_path)
-            logger.info(f"✅ [API SUCCESS] Downloaded: {file_path}")
-            return file_path
+            ext = self._detect_ext(tmp_path, response, video)
+            final = os.path.join("downloads", f"{video_id}{ext}")
+            if not os.path.exists(final):
+                os.replace(tmp_path, final)
+            logger.info(f"✅ [API SUCCESS] Downloaded: {final} (format {ext})")
+            return final
         finally:
             if os.path.exists(tmp_path):
                 os.remove(tmp_path)
@@ -502,10 +585,14 @@ class YouTube:
             if video and not is_video:
                 logger.warning(f"Cached message for {video_id} is audio, but /vplay needs video")
                 return None
-            ext = ".mp4"
-            if not is_video:
-                ext = Path(getattr(media, "file_name", "") or "").suffix.lower()
-                if ext not in {".mp3", ".m4a", ".opus", ".ogg", ".wav", ".flac"}:
+            name_ext = Path(getattr(media, "file_name", "") or "").suffix.lower()
+            if is_video:
+                ext = name_ext if name_ext in self._VIDEO_EXTS else self._MIME_EXT.get(mime, ".mp4")
+                if ext not in self._VIDEO_EXTS:
+                    ext = ".mp4"
+            else:
+                ext = name_ext if name_ext in self._AUDIO_EXTS else self._MIME_EXT.get(mime)
+                if ext not in self._AUDIO_EXTS:
                     ext = ".ogg" if msg.voice else ".m4a"
 
             size = getattr(media, "file_size", 0) or 0
@@ -556,37 +643,12 @@ class YouTube:
         url = self.base + video_id
         filename_pattern = f"downloads/{video_id}"
         
-        # Check existing files
-        existing_files = [
-            f for f in glob.glob(f"{filename_pattern}.*")
-            if not f.endswith('.part')
-        ]
-        
-        if video:
-            video_candidates = [
-                f for f in existing_files
-                if Path(f).suffix.lower() in {".mp4", ".mkv", ".webm", ".mov"}
-            ]
-            if video_candidates:
-                logger.debug(f"Found existing video file: {video_candidates[0]}")
-                return video_candidates[0]
-        else:
-            audio_candidates = [
-                f for f in existing_files
-                if Path(f).suffix.lower() in {".m4a", ".webm", ".opus", ".mp3", ".ogg", ".wav", ".flac"}
-            ]
-            if audio_candidates:
-                logger.debug(f"Found existing audio file: {audio_candidates[0]}")
-                return audio_candidates[0]
+        # Check existing files (kisi bhi format me: m4a/mp3/mp4/webm/...)
+        existing = await asyncio.to_thread(self._find_cached, video_id, video)
+        if existing:
+            logger.debug(f"Found existing file: {existing}")
+            return existing
 
-            container_fallbacks = [
-                f for f in existing_files
-                if Path(f).suffix.lower() in {".mp4", ".mkv", ".mov"}
-            ]
-            if container_fallbacks:
-                logger.debug(f"Found existing container file: {container_fallbacks[0]}")
-                return container_fallbacks[0]
-        
         # Create downloads directory
         downloads_dir = Path("downloads")
         if not downloads_dir.exists():
@@ -841,7 +903,7 @@ class YouTube:
             if path:
                 return path
 
-        key = (video_id, video, stream)
+        key = (video_id, video)  # play aur preload dono ek hi download share karte hain
         task = self._inflight.get(key)
         if task is None or task.done():
             task = asyncio.ensure_future(
@@ -854,7 +916,13 @@ class YouTube:
         else:
             logger.info(f"♻️ [DEDUPE] {video_id} already downloading, waiting for same task")
         # shield: ek waiter cancel ho toh baaki waiters ka download na ruke
-        return await asyncio.shield(task)
+        result = await asyncio.shield(task)
+        if result and not stream and result.startswith("http"):
+            # direct play task mila, par caller ko poori file chahiye
+            session = tgstream.get(video_id, video)
+            path = await asyncio.shield(session.done) if session else None
+            return path or await self.download(video_id, video=video)
+        return result
 
     async def _download_impl(self, video_id: str, is_live: bool = False, video: bool = False, stream: bool = False) -> Optional[str]:
         """
@@ -920,7 +988,7 @@ class YouTube:
         await self.purge_bad_download(video_id, video=video)
 
         result = None
-        if self.enable_api and self.api_url and self.artistbots_key:
+        if self.enable_api and self.api_url and self.snehbots_key:
             logger.info(f"🎯 [PRIORITY 1] Trying API download for {video_id}")
             result = await self.download_via_api(self.base + video_id, video=video, stream=stream)
             if not result:

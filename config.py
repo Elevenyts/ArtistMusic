@@ -6,8 +6,8 @@
 # Powered By   : Artist 
 # Type         : API Based Telegram Music Bot
 #
-# Bot          : @ArtistApibot
-# Channel      : https://t.me/artistbots
+# Bot          : @snehapibot
+# Channel      : https://t.me/Snehbots
 # GitHub       : https://github.com/elevenyts/ArtistMusic
 #
 # Unauthorized copying, modification, or redistribution
@@ -130,7 +130,7 @@ class Config:
 
         # Support Links
         self.SUPPORT_CHANNEL: str = getenv("SUPPORT_CHANNEL", "https://t.me/snehbots")
-        self.SUPPORT_CHAT: str = getenv("SUPPORT_CHAT", "https://t.me/Artistbots")
+        self.SUPPORT_CHAT: str = getenv("SUPPORT_CHAT", "https://t.me/Snehbots")
 
         # Excluded Chats
         self.EXCLUDED_CHATS: List[int] = self._parse_excluded_chats()
@@ -142,9 +142,9 @@ class Config:
         self.VIDEO_PLAY: bool = self._str_to_bool(getenv("VIDEO_PLAY", "True"))
         self.VIDEO_MAX_HEIGHT: int = self._parse_video_height()
 
-        # ArtistBots API t.me/Artistbots 
-        self.ARTISTBOTS_API_URL: str = getenv("ARTISTBOTS_API_URL", "https://api.snehbots.bond")
-        self.ARTISTBOTS_KEY: str = getenv("ARTISTBOTS_KEY", "")
+        # SnehBots API t.me/Snehbots 
+        self.SNEHBOTS_API_URL: str = getenv("SNEHBOTS_API_URL", "https://api.snehbots.bond")
+        self.SNEHBOTS_KEY: str = getenv("SNEHBOTS_KEY", "")
         self.ENABLE_API: bool = self._str_to_bool(getenv("ENABLE_API", "True"))
         self.ENABLE_COOKIES_FALLBACK: bool = self._str_to_bool(getenv("ENABLE_COOKIES_FALLBACK", "True"))
         self.API_TIMEOUT: int = int(getenv("API_TIMEOUT", "60"))
@@ -238,8 +238,8 @@ class Config:
         if missing:
             raise SystemExit(f"Missing required env vars: {', '.join(missing)}")
         
-        if self.ENABLE_API and not self.ARTISTBOTS_KEY:
-            print("Warning: ENABLE_API is True but ARTISTBOTS_KEY is not set")
+        if self.ENABLE_API and not self.SNEHBOTS_KEY:
+            print("Warning: ENABLE_API is True but SNEHBOTS_KEY is not set")
 
 
 config = Config()

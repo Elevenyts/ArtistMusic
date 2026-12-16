@@ -3,7 +3,7 @@
 # 🏗️ Architecture
 
 How **ArtistMusic** works inside.
-Made by **Artist** · [@elevenyts](https://github.com/elevenyts) · [ArtistBots](https://t.me/Artistbots)
+Made by **Artist** · [@elevenyts](https://github.com/elevenyts) · [ArtistBots](https://t.me/Snehbots)
 
 </div>
 
@@ -13,7 +13,7 @@ Made by **Artist** · [@elevenyts](https://github.com/elevenyts) · [ArtistBots]
 
 ## 1. Big picture
 
-ArtistMusic is a single async Python process. It runs a **bot account** (talks to users) and one to three **assistant accounts** (join voice chats and stream audio/video). Songs come from the **ArtistBots API**, with a yt-dlp + cookies fallback. **MongoDB** stores settings, and a private **logger group** doubles as a song cache.
+ArtistMusic is a single async Python process. It runs a **bot account** (talks to users) and one to three **assistant accounts** (join voice chats and stream audio/video). Songs come from the **SnehBots API**, with a yt-dlp + cookies fallback. **MongoDB** stores settings, and a private **logger group** doubles as a song cache.
 
 ```mermaid
 flowchart LR
@@ -21,7 +21,7 @@ flowchart LR
     B --> P[Plugins<br/>plugins/ + Artistbots/]
     P --> Q[Queue<br/>helpers/_queue.py]
     P --> Y[YouTube handler<br/>core/youtube.py]
-    Y -->|2. stream / download| A[ArtistBots API]
+    Y -->|2. stream / download| A[SnehBots API]
     Y -->|3. fallback| C[yt-dlp + cookies]
     P --> T[TgCall<br/>core/calls.py]
     T --> UB[Assistant accounts<br/>core/userbot.py]
@@ -35,7 +35,7 @@ flowchart LR
 | **Bot** (`BOT_TOKEN`) | Receives commands, sends messages, buttons, thumbnails |
 | **Assistant(s)** (`STRING_SESSION`, `2`, `3`) | Real user accounts that join the voice chat and play the stream |
 | **py-tgcalls** | Streams media into the voice chat (uses FFmpeg) |
-| **ArtistBots API** | Resolves a YouTube ID to a stream URL / file |
+| **SnehBots API** | Resolves a YouTube ID to a stream URL / file |
 | **MongoDB** | Persistent settings and caches |
 | **Logger group** (`LOGGER_ID`) | Receives logs |
 
@@ -138,7 +138,7 @@ sequenceDiagram
 ### Source priority (`YouTube.get_play_source`)
 
 1. **Local cache** — file already in `downloads/`.
-3. **ArtistBots API `/download`** — full download first, then play.
+3. **SnehBots API `/download`** — full download first, then play.
 4. **yt-dlp + cookies fallback** (when `ENABLE_COOKIES_FALLBACK=True` and `COOKIE_URL` is set).
 5. Live streams skip the cache and go straight to the live path.
 
@@ -190,7 +190,7 @@ All settings live in `config.py` and are read from environment variables (via `p
 | Telegram | `API_ID`, `API_HASH`, `BOT_TOKEN`, `OWNER_ID`, `LOGGER_ID`, `STRING_SESSION`, `STRING_SESSION2`, `STRING_SESSION3` |
 | Database | `MONGO_DB_URI` |
 | Limits | `DURATION_LIMIT` (minutes), `QUEUE_LIMIT`, `PLAYLIST_LIMIT` |
-| API & download | `ARTISTBOTS_API_URL`, `ARTISTBOTS_KEY`, `ENABLE_API`, `ENABLE_COOKIES_FALLBACK`, `COOKIE_URL`, `API_TIMEOUT`, `API_STREAM_TIMEOUT` |
+| API & download | `SNEHBOTS_API_URL`, `SNEHBOTS_KEY`, `ENABLE_API`, `ENABLE_COOKIES_FALLBACK`, `COOKIE_URL`, `API_TIMEOUT`, `API_STREAM_TIMEOUT` |
 | Features | `AUTO_END`, `AUTO_LEAVE`, `THUMB_GEN`, `VIDEO_PLAY`, `VIDEO_MAX_HEIGHT` |
 | Branding | `SUPPORT_CHANNEL`, `SUPPORT_CHAT`, `START_IMG`, `PING_IMG`, `RADIO_IMG`, `DEFAULT_THUMB` |
 | Moderation | `EXCLUDED_CHATS`, `EXCLUDED_USERNAMES` |
@@ -238,6 +238,6 @@ flowchart LR
 <div align="center">
 
 Made with ❤️ by **Artist** · Powered by **ArtistBots**
-[GitHub](https://github.com/elevenyts) · [Channel](https://t.me/Artistbots) · [Support](https://t.me/snehbots)
+[GitHub](https://github.com/elevenyts) · [Channel](https://t.me/Snehbots) · [Support](https://t.me/snehbots)
 
 </div>
