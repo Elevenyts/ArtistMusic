@@ -471,6 +471,13 @@ class YouTube:
                 api_ext = self._ext_from_name(data.get("filename"), video)
 
                 link_url = data.get("download_url")
+                _kind = "none"
+                if isinstance(link_url, str) and link_url:
+                    _kind = "telegram" if re.search(r"(?:t\.me|telegram\.(?:me|dog))/", link_url) else "signed-url"
+                logger.info(
+                    f"📦 [API JSON] {video_id}: link={_kind}, cached={data.get('cached')}, "
+                    f"source={data.get('source')}, file={data.get('filename')}, size={data.get('size_bytes')}"
+                )
                 if isinstance(link_url, str) and link_url:
                     tg_link = re.fullmatch(
                         r"https?://(?:www\.)?(?:t\.me|telegram\.me|telegram\.dog)/(?:c/(\d+)|([A-Za-z]\w{3,}))/(?:\d+/)?(\d+)/?(?:\?.*)?",
