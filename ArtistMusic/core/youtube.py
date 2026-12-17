@@ -453,6 +453,7 @@ class YouTube:
                         return await self._save_api_response(response, video_id, video, tmp_path)
 
                 logger.info(f"⏱ [timing] API reply for {video_id}: {time.perf_counter() - _t0:.2f}s")
+                asyncio.create_task(self._debug_send_api_json(video_id, video, time.perf_counter() - _t0, data))  # TEMP DEBUG
                 if not isinstance(data, dict) or data.get("status") != "ok":
                     msg = data.get("message") if isinstance(data, dict) else data
                     logger.error(f"❌ API error for {video_id}: {str(msg)[:200]}")
@@ -526,6 +527,28 @@ class YouTube:
         except (asyncio.TimeoutError, aiohttp.ClientError, OSError) as e:
             logger.error(f"🌐 File download failed for {video_id}: {type(e).__name__}")
             return None
+
+    # ===== TEMP DEBUG: API JSON ko logger group me bhejna (hatane ke liye ye method + niche wala call delete karo) =====
+    async def _debug_send_api_json(self, video_id: str, video: bool, elapsed: float, data) -> None:
+        import html as _html
+        import json as _json
+        try:
+            chat_id = getattr(app, "logger", None)
+            if not chat_id:
+                return
+            body = _json.dumps(data, indent=2, ensure_ascii=False) if isinstance(data, (dict, list)) else str(data)
+            if len(body) > 3200:
+                body = body[:3200] + "\n... (truncated)"
+            text = (
+                f"🧪 <b>API JSON</b>\n"
+                f"🆔 <code>{_html.escape(video_id)}</code> | type: <code>{'video' if video else 'audio'}</code> "
+                f"| ⏱ <code>{elapsed:.2f}s</code>\n"
+                f"<pre>{_html.escape(body)}</pre>"
+            )
+            await app.send_message(chat_id=chat_id, text=text, parse_mode=enums.ParseMode.HTML, disable_web_page_preview=True)
+        except Exception as e:
+            logger.warning(f"[debug] API JSON log send failed: {type(e).__name__}: {e}")
+    # ===== END TEMP DEBUG =====
 
     async def _save_api_response(
         self, response, video_id: str, video: bool, tmp_path: str, expected_size: int = 0,
