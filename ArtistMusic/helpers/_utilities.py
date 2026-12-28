@@ -175,14 +175,16 @@ class Utilities:
         reply_markup=None,
         reply_parameters=None,
         spoiler: bool = False,
+        client=None,
         **kwargs,
     ) -> types.Message:
-        """Send jpg/png/webp as photo, gif/mp4 as animation, other videos as video."""
+        """Send media through an explicitly supplied bot, or the primary bot."""
+        client = client or app
         if spoiler:
             kwargs["has_spoiler"] = True
         kind = self.media_kind(media)
         if kind == "animation":
-            return await app.send_animation(
+            return await client.send_animation(
                 chat_id=chat_id,
                 animation=media,
                 caption=caption,
@@ -191,7 +193,7 @@ class Utilities:
                 **kwargs,
             )
         if kind == "svg":
-            return await app.send_document(
+            return await client.send_document(
                 chat_id=chat_id,
                 document=media,
                 caption=caption,
@@ -199,7 +201,7 @@ class Utilities:
                 reply_parameters=reply_parameters,
             )
         if kind == "video":
-            return await app.send_video(
+            return await client.send_video(
                 chat_id=chat_id,
                 video=media,
                 caption=caption,
@@ -207,7 +209,7 @@ class Utilities:
                 reply_parameters=reply_parameters,
                 **kwargs,
             )
-        return await app.send_photo(
+        return await client.send_photo(
             chat_id=chat_id,
             photo=media,
             caption=caption,
