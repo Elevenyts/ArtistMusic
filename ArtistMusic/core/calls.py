@@ -81,6 +81,7 @@ class TgCall(PyTgCalls):
             return await utils.send_media(
                 chat_id=chat_id,
                 media=photo,
+                client=self._bot_for(chat_id),
                 caption=caption,
                 reply_markup=reply_markup,
                 spoiler=True,
@@ -91,6 +92,7 @@ class TgCall(PyTgCalls):
                 return await utils.send_media(
                     chat_id=chat_id,
                     media=photo,
+                    client=self._bot_for(chat_id),
                     caption=caption,
                     reply_markup=reply_markup,
                     spoiler=True,
