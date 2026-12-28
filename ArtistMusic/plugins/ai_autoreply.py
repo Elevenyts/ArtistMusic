@@ -46,6 +46,10 @@ def _db():
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )"""
     )
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(history)")}
+    if "bot_id" not in columns:
+        conn.execute("ALTER TABLE history ADD COLUMN bot_id INTEGER NOT NULL DEFAULT 0")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_ai_history_bot_chat ON history(bot_id, chat_id, id)")
     return conn
 
 
