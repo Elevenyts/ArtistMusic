@@ -25,6 +25,7 @@ from pytgcalls.pytgcalls_session import PyTgCallsSession
 
 from ArtistMusic import app, config, db, lang, logger, preload, queue, userbot, yt
 from ArtistMusic.core.autoplay import autoplay
+from ArtistMusic.core.clone_context import current_clone
 from ArtistMusic.helpers import Media, Track, buttons, thumb, utils
 
 # Suppress pytgcalls harmless errors (library bugs - not critical)
@@ -49,6 +50,15 @@ class TgCall(PyTgCalls):
         self.clients = []
         self._play_next_locks = {}  # Lock to prevent concurrent play_next calls per chat
         self._stream_end_cache = {}  # Cache to prevent duplicate stream end processing
+        self._bot_clients = {}  # chat_id -> Bot API client that owns the player UI
+
+    def _bot_for(self, chat_id):
+        """Resolve the bot identity for player UI, including background callbacks."""
+        active = current_clone()
+        if active is not None:
+            client, _owner_id = active
+            self._bot_clients[int(chat_id)] = client
+        return self._bot_clients.get(int(chat_id), app)
 
     async def _edit_media_with_retry(self, message: Message, media_obj: InputMediaPhoto, reply_markup):
         """Edit media with basic FloodWait handling."""
@@ -181,6 +191,10 @@ class TgCall(PyTgCalls):
             message_chat_id: Where to send control messages (group chat in channel play mode)
                            If None, messages go to same chat as audio (chat_id)
         """
+        active_clone = current_clone()
+        if active_clone is not None:
+            self._bot_clients[int(chat_id)] = active_clone[0]
+        bot_client = self._bot_for(chat_id)
         client = await db.get_assistant(chat_id)
         _lang = await lang.get_lang_for(getattr(media, "user_id", None), chat_id)
         await db.get_autoplay(chat_id)  # warm cache for the autoplay button
@@ -203,7 +217,7 @@ class TgCall(PyTgCalls):
 
         # Validate chat_id - check if it's a valid channel/group
         try:
-            chat = await app.get_chat(chat_id)
+            chat = await self._bot_for(chat_id).get_chat(chat_id)
             if chat.type not in [enums.ChatType.SUPERGROUP, enums.ChatType.GROUP, enums.ChatType.CHANNEL]:
                 logger.error(f"Invalid chat type for {chat_id}: {chat.type}")
                 if message:
@@ -220,7 +234,7 @@ class TgCall(PyTgCalls):
                     return
 
                 try:
-                    assistant_member = await app.get_chat_member(chat_id, userbot_client.me.id)
+                    assistant_member = await self._bot_for(chat_id).get_chat_member(chat_id, userbot_client.me.id)
                     if assistant_member.status == enums.ChatMemberStatus.BANNED:
                         logger.error(f"Assistant banned in channel {chat_id}")
                         if message:
@@ -515,7 +529,7 @@ class TgCall(PyTgCalls):
             media = queue.get_current(chat_id)
             _lang = await lang.get_lang_for(getattr(media, "user_id", None), chat_id)
             target_chat = message_chat_id if message_chat_id else chat_id
-            msg = await app.send_message(chat_id=target_chat, text=_lang["play_again"])
+            msg = await self._bot_for(chat_id).send_message(chat_id=target_chat, text=_lang["play_again"])
             await self.play_media(chat_id, msg, media, message_chat_id=message_chat_id)
         except Exception as e:
             logger.error(f"Error in replay for {chat_id}: {e}", exc_info=True)
@@ -548,7 +562,7 @@ class TgCall(PyTgCalls):
             target_chat = message_chat_id if message_chat_id else chat_id
 
             try:
-                msg = await app.get_messages(target_chat, media.message_id)
+                msg = await self._bot_for(chat_id).get_messages(target_chat, media.message_id)
             except Exception:
                 msg = None
 
@@ -632,7 +646,7 @@ class TgCall(PyTgCalls):
 
                 try:
                     if media and media.message_id:
-                        await app.delete_messages(
+                        await self._bot_for(chat_id).delete_messages(
                             chat_id=chat_id,
                             message_ids=media.message_id,
                             revoke=True,
