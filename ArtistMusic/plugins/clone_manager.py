@@ -250,7 +250,7 @@ def _register_welcome_handlers(clone):
     )
 
 
-async def _start_clone(token, owner_id, persist=True):
+async def _start_clone(token, owner_id, persist=True, expected_bot_id=None):
     """Start one isolated Bot API client and persist it only after setup succeeds."""
     cipher = _cipher()
     if cipher is None:
@@ -266,8 +266,13 @@ async def _start_clone(token, owner_id, persist=True):
     try:
         await probe.start()
         me = await probe.get_me()
+        if expected_bot_id is not None and me.id != int(expected_bot_id):
+            raise RuntimeError("Stored clone token identity does not match its database record.")
         if me.id in _clients:
             raise RuntimeError("This clone bot is already running.")
+        existing = await _collection.find_one({"_id": me.id})
+        if existing and int(existing.get("owner_id", 0)) != int(owner_id):
+            raise RuntimeError("This clone bot is already registered to another owner.")
 
         # Give the clone its own identity and owner permission context.
         from ArtistMusic.core.bot import MutableUserFilter
@@ -426,9 +431,9 @@ async def restore_clones():
             continue
         try:
             token = cipher.decrypt(doc["token"].encode()).decode()
-            me = await _start_clone(token, int(doc["owner_id"]), persist=False)
-            if me.id != bot_id:
-                logger.error("Stored clone identity mismatch; clone was not restored.")
+            me = await _start_clone(
+                token, int(doc["owner_id"]), persist=False, expected_bot_id=bot_id
+            )
         except (InvalidToken, KeyError, ValueError):
             logger.error("A stored clone could not be decrypted; check CLONE_SECRET.")
         except Exception:
