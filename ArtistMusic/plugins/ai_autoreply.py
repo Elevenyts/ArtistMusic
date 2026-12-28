@@ -158,40 +158,36 @@ async def _ask_ai(client, chat_id, prompt, profile_name=None):
 
 # The exact Telegram custom-emoji pack supplied by the owner.
 PREMIUM_EMOJI_PACK_NAME = "Papahuteri_by_TgEmojis_bot"
-_verified_premium_emoji_cache = None
-_emoji_cache_time = 0.0
+_verified_premium_emoji_cache = {}
+_emoji_cache_time = {}
 
 
-async def _verified_premium_emojis():
-    """Load only real custom emoji IDs from the requested Telegram emoji pack."""
-    global _verified_premium_emoji_cache, _emoji_cache_time
+async def _verified_premium_emojis(client):
+    """Load custom emoji IDs through the requesting bot's own Bot API identity."""
     import time
 
+    bot_id = int(getattr(client, "id", 0) or 0)
     now = time.monotonic()
-    if _verified_premium_emoji_cache is not None and now - _emoji_cache_time < 3600:
-        return _verified_premium_emoji_cache
+    cached = _verified_premium_emoji_cache.get(bot_id)
+    if cached is not None and now - _emoji_cache_time.get(bot_id, 0.0) < 3600:
+        return cached
 
-    url = f"https://api.telegram.org/bot{config.BOT_TOKEN}/getStickerSet"
-    timeout = aiohttp.ClientTimeout(total=15, connect=5)
-    async with aiohttp.ClientSession(timeout=timeout) as session:
-        async with session.post(url, json={"name": PREMIUM_EMOJI_PACK_NAME}) as response:
-            data = await response.json(content_type=None)
-
-    if not isinstance(data, dict) or not data.get("ok"):
-        description = data.get("description", "Telegram could not load the emoji pack") if isinstance(data, dict) else "Invalid Telegram response"
-        log.warning("Papahuteri emoji pack lookup failed: %s", str(description)[:180])
+    try:
+        sticker_set = await client.get_sticker_set(PREMIUM_EMOJI_PACK_NAME)
+    except Exception as exc:
+        log.warning("Papahuteri emoji pack lookup failed for bot %s: %s", bot_id, str(exc)[:180])
         return []
 
     verified = []
-    for sticker in (data.get("result") or {}).get("stickers", []):
-        fallback = sticker.get("emoji")
-        emoji_id = sticker.get("custom_emoji_id")
+    for sticker in (getattr(sticker_set, "stickers", None) or []):
+        fallback = getattr(sticker, "emoji", None)
+        emoji_id = getattr(sticker, "custom_emoji_id", None)
         if fallback and emoji_id:
             verified.append((fallback, str(emoji_id)))
 
-    _verified_premium_emoji_cache = verified
-    _emoji_cache_time = now
-    log.info("Loaded %s custom emojis from Papahuteri pack", len(verified))
+    _verified_premium_emoji_cache[bot_id] = verified
+    _emoji_cache_time[bot_id] = now
+    log.info("Loaded %s custom emojis for bot %s", len(verified), bot_id)
     return verified
 
 
@@ -203,7 +199,7 @@ async def _send_reply_with_premium_emoji(message, answer, client=None):
         "", answer
     ).strip() or "Haan, bolo!"
 
-    available = await _verified_premium_emojis()
+    available = await _verified_premium_emojis(client)
     if not available:
         await client.send_message(
             chat_id=message.chat.id,
