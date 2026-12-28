@@ -49,32 +49,32 @@ def _db():
     return conn
 
 
-def _history(chat_id):
+def _history(bot_id, chat_id):
     with _db() as conn:
         rows = conn.execute(
-            "SELECT role, content FROM history WHERE chat_id=? ORDER BY id DESC LIMIT ?",
-            (chat_id, MAX_HISTORY),
+            "SELECT role, content FROM history WHERE bot_id=? AND chat_id=? ORDER BY id DESC LIMIT ?",
+            (bot_id, chat_id, MAX_HISTORY),
         ).fetchall()
     return [{"role": role, "content": content} for role, content in reversed(rows)]
 
 
-def _save(chat_id, role, content):
+def _save(bot_id, chat_id, role, content):
     with _db() as conn:
         conn.execute(
-            "INSERT INTO history(chat_id, role, content) VALUES(?, ?, ?)",
-            (chat_id, role, content[:4000]),
+            "INSERT INTO history(bot_id, chat_id, role, content) VALUES(?, ?, ?, ?)",
+            (bot_id, chat_id, role, content[:4000]),
         )
         conn.execute(
-            """DELETE FROM history WHERE chat_id=? AND id NOT IN
-               (SELECT id FROM history WHERE chat_id=? ORDER BY id DESC LIMIT ?)""",
-            (chat_id, chat_id, MAX_HISTORY * 2),
+            """DELETE FROM history WHERE bot_id=? AND chat_id=? AND id NOT IN
+               (SELECT id FROM history WHERE bot_id=? AND chat_id=? ORDER BY id DESC LIMIT ?)""",
+            (bot_id, chat_id, bot_id, chat_id, MAX_HISTORY * 2),
         )
 
 
 
 
 
-async def _ask_ai(chat_id, prompt, profile_name=None):
+async def _ask_ai(client, chat_id, prompt, profile_name=None):
     messages = [
         {
             "role": "system",
@@ -120,7 +120,7 @@ async def _ask_ai(chat_id, prompt, profile_name=None):
             "Never say you cannot access a clock."
         ),
     })
-    messages.extend(_history(chat_id))
+    messages.extend(_history(int(getattr(client, "id", 0) or 0), chat_id))
     messages.append({"role": "user", "content": prompt[:3000]})
 
     timeout = aiohttp.ClientTimeout(total=45, connect=10)
@@ -405,16 +405,18 @@ async def ai_auto_reply(client, message: types.Message):
         return
 
     chat_id = message.chat.id
-    lock = _locks.setdefault(chat_id, asyncio.Lock())
+    bot_id = int(getattr(client, "id", 0) or 0)
+    lock_key = (bot_id, chat_id)
+    lock = _locks.setdefault(lock_key, asyncio.Lock())
     if lock.locked():
         return
 
     async with lock:
         try:
             profile_name = _remember_telegram_user(message.from_user)
-            answer = await _ask_ai(chat_id, text, profile_name)
-            _save(chat_id, "user", text)
-            _save(chat_id, "assistant", answer)
+            answer = await _ask_ai(client, chat_id, text, profile_name)
+            _save(bot_id, chat_id, "user", text)
+            _save(bot_id, chat_id, "assistant", answer)
             await _send_reply_with_premium_emoji(message, answer, client)
         except Exception as exc:
             log.warning("AI auto-reply failed in chat %s: %s", chat_id, exc)
@@ -434,7 +436,7 @@ async def ai_autoreply_toggle(_, message: types.Message):
 async def ai_autoreply_clear(_, message: types.Message):
     target = message.chat.id
     with _db() as conn:
-        conn.execute("DELETE FROM history WHERE chat_id=?", (target,))
+        conn.execute("DELETE FROM history WHERE bot_id=? AND chat_id=?", (int(getattr(_, "id", 0) or 0), target))
     await message.reply_text("🧹 AI conversation memory cleared for this chat.")
 
 
@@ -445,7 +447,7 @@ async def ai_autoreply_test(_, message: types.Message):
         await message.reply_text("❌ SMART_CHAT_API_KEY is missing in Railway Variables.")
         return
     try:
-        answer = await _ask_ai(message.chat.id, "Reply with exactly: AI TEST OK")
+        answer = await _ask_ai(_, message.chat.id, "Reply with exactly: AI TEST OK")
         await message.reply_text(
             "✅ SMART-CHAT-API connection works.\n\n"
             f"Model: {MODEL}\n"
