@@ -148,6 +148,12 @@ async def main():
         app.sudo_filter.update(sudoers)  # Add sudo users to filter
         app.bl_users.update(await db.get_blacklisted())  # Add blacklisted users to filter
         logger.info(f"👑 Loaded {len(app.sudoers)} sudo users.")
+        # Restore saved Bot API clones after all NAIRA handlers are registered.
+        try:
+            from ArtistMusic.plugins.clone_manager import restore_clones
+            await restore_clones()
+        except Exception as e:
+            logger.error("Clone restore failed: %s", e, exc_info=True)
         logger.info("\n🎉 Bot started successfully! Ready to play music! 🎵\n")
 
         # Step 9: Keep the bot running (press Ctrl+C to stop)
