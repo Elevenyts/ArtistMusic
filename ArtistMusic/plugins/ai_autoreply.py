@@ -32,7 +32,7 @@ GROUPS_ENABLED = os.getenv("AI_AUTOREPLY_GROUPS", "true").lower() in ("1", "true
 ENABLED = os.getenv("AI_AUTOREPLY_ENABLED", "true").lower() in ("1", "true", "yes", "on")
 
 _locks = {}
-_recent_sticker_replies = {}
+_recent_sticker_replies = {}  # keyed by (bot_id, chat_id) to isolate clones
 
 
 def _db():
@@ -371,7 +371,8 @@ async def ai_auto_reply(client, message: types.Message):
                 return
 
             # Avoid sending the same reply sticker repeatedly in one chat
-            recent = _recent_sticker_replies.setdefault(message.chat.id, [])
+            bot_id = int(getattr(client, "id", 0) or 0)
+            recent = _recent_sticker_replies.setdefault((bot_id, message.chat.id), [])
             fresh = [file_id for file_id in choices if file_id not in recent]
             selected = random.choice(fresh or choices)
             await client.send_sticker(
