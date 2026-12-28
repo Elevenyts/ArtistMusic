@@ -125,12 +125,24 @@ def _register_music_handlers(clone, owner_id):
                         group=0,
                     )
                     copied += 1
-                # AI chat, sticker replies, and NAIRA group-management plugins.
+                # AI chat and sticker replies are copied with their original filters.
                 elif group_id in (89, 90) or is_group_plugin:
                     clone.add_handler(
                         MessageHandler(_clone_callback(handler.callback, clone, owner_id), handler.filters),
                         group=group_id,
                     )
+                # AI owner controls must authorize this clone's owner, not the
+                # primary bot owner ID captured by the original handler filter.
+                elif group_id == 91:
+                    owner_commands = commands.intersection({"aion", "aioff", "aiclear", "aitest"})
+                    if owner_commands:
+                        clone.add_handler(
+                            MessageHandler(
+                                _clone_callback(handler.callback, clone, owner_id),
+                                filters.command(sorted(owner_commands)) & filters.user(int(owner_id)),
+                            ),
+                            group=group_id,
+                        )
             elif isinstance(handler, CallbackQueryHandler) and (
                 module_name.endswith((".callbacks", ".start")) or is_group_plugin
             ):
