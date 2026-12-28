@@ -518,7 +518,7 @@ class TgCall(PyTgCalls):
 
             message_chat_id = None
             try:
-                chat = await app.get_chat(chat_id)
+                chat = await self._bot_for(chat_id).get_chat(chat_id)
                 if chat.type == enums.ChatType.CHANNEL:
                     group_id = await db.get_group_for_channel(chat_id)
                     if group_id:
@@ -549,7 +549,7 @@ class TgCall(PyTgCalls):
 
             message_chat_id = None
             try:
-                chat = await app.get_chat(chat_id)
+                chat = await self._bot_for(chat_id).get_chat(chat_id)
                 if chat.type == enums.ChatType.CHANNEL:
                     group_id = await db.get_group_for_channel(chat_id)
                     if group_id:
@@ -568,7 +568,7 @@ class TgCall(PyTgCalls):
 
             if not msg:
                 _lang = await lang.get_lang_for(getattr(media, "user_id", None), chat_id)
-                msg = await app.send_message(chat_id=target_chat, text=_lang["seeking"])
+                msg = await self._bot_for(chat_id).send_message(chat_id=target_chat, text=_lang["seeking"])
 
             await self.play_media(chat_id, msg, media, seek_time=seconds, message_chat_id=message_chat_id)
             return True
@@ -592,7 +592,7 @@ class TgCall(PyTgCalls):
 
                 message_chat_id = None
                 try:
-                    chat = await app.get_chat(chat_id)
+                    chat = await self._bot_for(chat_id).get_chat(chat_id)
                     if chat.type == enums.ChatType.CHANNEL:
                         group_id = await db.get_group_for_channel(chat_id)
                         if group_id:
@@ -609,7 +609,7 @@ class TgCall(PyTgCalls):
                     if media:
                         _lang = await lang.get_lang_for(getattr(media, "user_id", None), chat_id)
                         try:
-                            msg = await app.send_message(chat_id=target_chat, text=_lang["play_again"])
+                            msg = await self._bot_for(chat_id).send_message(chat_id=target_chat, text=_lang["play_again"])
                             await self.play_media(chat_id, msg, media, message_chat_id=message_chat_id)
                         except errors.ChannelPrivate:
                             logger.warning(
@@ -631,7 +631,7 @@ class TgCall(PyTgCalls):
                         first_track = all_items[0]
                         _lang = await lang.get_lang_for(getattr(first_track, "user_id", None), chat_id)
                         try:
-                            msg = await app.send_message(chat_id=target_chat, text="🔁 Looping queue...")
+                            msg = await self._bot_for(chat_id).send_message(chat_id=target_chat, text="🔁 Looping queue...")
                             if not first_track.file_path:
                                 # stream-first (handles live streams too)
                                 first_track.file_path = await yt.get_play_source(first_track)
@@ -683,7 +683,7 @@ class TgCall(PyTgCalls):
                         return
 
                 try:
-                    msg = await app.send_message(chat_id=target_chat, text=_lang["play_next"])
+                    msg = await self._bot_for(chat_id).send_message(chat_id=target_chat, text=_lang["play_next"])
                 except errors.FloodWait as fw:
                     # Do not block playback on UI flood waits; continue without message.
                     logger.warning(
@@ -748,7 +748,7 @@ class TgCall(PyTgCalls):
                     await db.set_autoplay(chat_id, False)
                     autoplay.forget(chat_id)
                     try:
-                        await app.send_message(
+                        await self._bot_for(chat_id).send_message(
                             chat_id=target_chat,
                             text=(
                                 "<blockquote>⏹ <b>Autoplay: OFF</b>\n\n"
@@ -761,7 +761,7 @@ class TgCall(PyTgCalls):
                 return False
 
             try:
-                msg = await app.send_message(
+                msg = await self._bot_for(chat_id).send_message(
                     chat_id=target_chat, text="🔎 Finding the next song from the playlist..."
                 )
             except Exception:
