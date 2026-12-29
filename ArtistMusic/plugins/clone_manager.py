@@ -183,6 +183,7 @@ def _register_welcome_handlers(clone):
                 photo=config.START_IMG,
                 caption=message.lang["help_menu"],
                 reply_markup=buttons.help_markup(message.lang),
+                client=clone,
                 quote=True,
             )
         except Exception:
@@ -191,7 +192,8 @@ def _register_welcome_handlers(clone):
                     message,
                     text=message.lang["help_menu"],
                     reply_markup=buttons.help_markup(message.lang),
-                    quote=True,
+                    client=clone,
+                quote=True,
                 )
             except Exception:
                 logger.exception("Clone help could not be sent.")
@@ -227,6 +229,7 @@ def _register_welcome_handlers(clone):
                 photo=start_image,
                 caption=text,
                 reply_markup=markup,
+                client=clone,
                 quote=not private,
             )
         except errors.ChatSendPhotosForbidden:
@@ -234,6 +237,7 @@ def _register_welcome_handlers(clone):
                 message,
                 text=text,
                 reply_markup=markup,
+                client=clone,
                 quote=not private,
             )
         except Exception:
@@ -242,7 +246,8 @@ def _register_welcome_handlers(clone):
                     message,
                     text=text,
                     reply_markup=markup,
-                    quote=not private,
+                    client=clone,
+                quote=not private,
                 )
             except Exception:
                 logger.exception("Clone welcome could not be sent.")
