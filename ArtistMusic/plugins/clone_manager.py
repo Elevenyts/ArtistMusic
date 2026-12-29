@@ -193,7 +193,7 @@ def _register_welcome_handlers(clone):
                     text=message.lang["help_menu"],
                     reply_markup=buttons.help_markup(message.lang),
                     client=clone,
-                quote=True,
+                    quote=True,
                 )
             except Exception:
                 logger.exception("Clone help could not be sent.")
@@ -247,7 +247,7 @@ def _register_welcome_handlers(clone):
                     text=text,
                     reply_markup=markup,
                     client=clone,
-                quote=not private,
+                    quote=not private,
                 )
             except Exception:
                 logger.exception("Clone welcome could not be sent.")
