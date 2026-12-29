@@ -237,6 +237,7 @@ class Utilities:
         caption: str | None = None,
         quote: bool = True,
         reply_markup=None,
+        client=None,
         **kwargs,
     ) -> types.Message | None:
         """Send a message/photo into ``message``'s chat, replicating the
@@ -255,9 +256,10 @@ class Utilities:
                 caption=caption,
                 reply_markup=reply_markup,
                 reply_parameters=reply_parameters,
+                client=client,
                 **kwargs,
             )
-        return await app.send_message(
+        return await (client or app).send_message(
             chat_id=message.chat.id,
             text=text,
             reply_markup=reply_markup,
